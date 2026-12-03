@@ -1,4 +1,5 @@
 import Foundation
+import MultitoolShared
 
 /// Runs the inventory and the actions for `StartupStore`. Every read and every
 /// launchctl or System Events call runs on one serial queue, so a refresh and an
@@ -35,15 +36,131 @@ final class StartupEngine {
     func refresh() { refresh(forceBackground: true) }
 
     func disable(_ item: StartupItem) {
+        if item.kind == .daemon {
+            Task { @MainActor in await disableDaemon(item) }
+            return
+        }
         perform { journal in StartupActions.disable(item, journal: journal) }
     }
 
     func enable(_ item: StartupItem) {
+        if item.kind == .daemon {
+            Task { @MainActor in await enableDaemon(item) }
+            return
+        }
         perform { journal in StartupActions.enable(item, journal: journal) }
     }
 
+    /// Agents and login items first, as before. Then the daemons, which need the
+    /// lock open: when it stays closed, the error names the daemons left off.
     func enableAllFromJournal() {
-        perform { journal in StartupActions.enableAll(journal: journal) }
+        Task { @MainActor in
+            var errors: [String] = []
+            if let error = await onQueue({ journal in
+                journal.load()
+                return StartupActions.enableAll(journal: journal)
+            }) { errors.append(error) }
+
+            let daemons = await onQueue { journal in journal.entries.filter { $0.kind == .daemon } }
+            if !daemons.isEmpty {
+                if await StartupLock.shared.unlock(), let token = StartupLock.shared.token() {
+                    for entry in daemons {
+                        if let error = await restoreDaemon(label: entry.key, name: entry.name, token: token) {
+                            errors.append(error)
+                        }
+                    }
+                } else {
+                    let names = daemons.map(\.name).joined(separator: ", ")
+                    errors.append("Daemons restés coupés (cadenas fermé) : \(names).")
+                }
+            }
+            report(errors.isEmpty ? nil : errors.joined(separator: "\n"))
+            refresh(forceBackground: false)
+        }
+    }
+
+    // MARK: - Daemons
+
+    /// Locked: asks for the password first, then goes on with the action.
+    /// Cancelling does nothing, without a message.
+    private func authorizationToken() async -> Data? {
+        if !StartupLock.shared.isUnlocked {
+            guard await StartupLock.shared.unlock() else { return nil }
+        }
+        return StartupLock.shared.token()
+    }
+
+    private func disableDaemon(_ item: StartupItem) async {
+        guard item.action == .disable else { return report(StartupActions.refusal(item)) }
+        guard let label = item.label else { return report("« \(item.name) » n'a pas de label launchd.") }
+        guard let token = await authorizationToken() else { return }
+        // Recorded before the call: a daemon switched off without an answer stays
+        // recoverable with "Tout réactiver". Nothing is switched off that the
+        // journal could not record.
+        let entry = StartupJournalEntry(
+            date: Date(), kind: .daemon, key: label, name: item.name, hidden: nil,
+            previousState: item.isLoaded ? "chargé" : "non chargé",
+            plistPath: item.plistPath, appPath: item.appPath)
+        let recorded: String? = await onQueue { journal in
+            journal.load()
+            if let reason = journal.unreadable {
+                return "Rien n'est coupé : \(StartupJournal.Unreadable(reason: reason).errorDescription ?? reason)"
+            }
+            return StartupActions.save { try journal.record(entry) }
+        }
+        if let recorded { return report(recorded) }
+
+        Log.startup.info("helper disableDaemon \(label, privacy: .public)")
+        let result = await HelperClient.shared.disableDaemon(label: label, authorization: token)
+        var messages: [String] = []
+        if !result.ok {
+            if let error = await onQueue({ journal in StartupActions.save { try journal.remove(kind: .daemon, key: label) } }) {
+                messages.append(error)
+            }
+        }
+        if !result.message.isEmpty { messages.insert("« \(item.name) » : \(result.message)", at: 0) }
+        report(messages.isEmpty ? nil : messages.joined(separator: "\n"))
+        refresh(forceBackground: false)
+    }
+
+    private func enableDaemon(_ item: StartupItem) async {
+        guard item.action == .enable else { return report(StartupActions.refusal(item)) }
+        guard let label = item.label else { return report("« \(item.name) » n'a pas de label launchd.") }
+        guard let token = await authorizationToken() else { return }
+        report(await restoreDaemon(label: label, name: item.name, token: token))
+        refresh(forceBackground: false)
+    }
+
+    /// `launchctl enable` through the helper, then the journal entry goes. Bootstraps
+    /// when the daemon was loaded before Multitool switched it off (no entry:
+    /// switched off elsewhere, bootstrapped too), same rule as `enableAgent`.
+    private func restoreDaemon(label: String, name: String, token: Data) async -> String? {
+        let bootstrap: Bool = await onQueue { journal in
+            journal.load()
+            return journal.entry(kind: .daemon, key: label).map { $0.previousState == "chargé" } ?? true
+        }
+        Log.startup.info("helper enableDaemon \(label, privacy: .public)")
+        let result = await HelperClient.shared.enableDaemon(label: label, bootstrap: bootstrap, authorization: token)
+        var messages: [String] = []
+        if !result.message.isEmpty { messages.append("« \(name) » : \(result.message)") }
+        if result.ok, let error = await onQueue({ journal in StartupActions.save { try journal.remove(kind: .daemon, key: label) } }) {
+            messages.append(error)
+        }
+        return messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
+
+    /// The journal is touched on `queue` only.
+    private func onQueue<T>(_ work: @escaping (StartupJournal) -> T) async -> T {
+        let journal = self.journal
+        return await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work(journal)) }
+        }
+    }
+
+    private func report(_ error: String?) {
+        guard let error else { return }
+        Log.startup.error("action failed: \(error, privacy: .public)")
+        store?.actionError = error
     }
 
     // MARK: - Refresh
@@ -59,13 +176,15 @@ final class StartupEngine {
         Task { @MainActor in
             let background = await backgroundItems(force: forceBackground)
             let journal = self.journal
+            let helperEnabled = HelperClient.shared.state == .enabled
             let (scan, journalError) = await withCheckedContinuation {
                 (continuation: CheckedContinuation<(StartupInventory.Scan, String?), Never>) in
                 queue.async {
                     journal.load()
                     let scan = StartupInventory.scan(
                         journal: journal.entries, backgroundItems: background.text,
-                        backgroundItemsUnavailable: background.unavailable)
+                        backgroundItemsUnavailable: background.unavailable,
+                        helperEnabled: helperEnabled)
                     continuation.resume(returning: (scan, journal.unreadable))
                 }
             }
@@ -274,13 +393,13 @@ enum StartupActions {
         [message, other].compactMap { $0 }.joined(separator: "\n")
     }
 
-    private static func save(_ body: () throws -> Void) -> String? {
+    fileprivate static func save(_ body: () throws -> Void) -> String? {
         do { try body(); return nil } catch {
             return "Journal non enregistré : \(error.localizedDescription)"
         }
     }
 
-    private static func refusal(_ item: StartupItem) -> String {
+    fileprivate static func refusal(_ item: StartupItem) -> String {
         if case .none(let why) = item.action { return "« \(item.name) » : \(why)" }
         return "Action impossible sur « \(item.name) » dans son état actuel."
     }

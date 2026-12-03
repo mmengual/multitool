@@ -6,6 +6,7 @@ import SwiftUI
 /// (docs/startup-lot1-brief.md, sections 3.3 and 3.4).
 struct StartupView: View {
     @ObservedObject private var store = StartupStore.shared
+    @ObservedObject private var helper = HelperClient.shared
     @State private var filter: StartupFilter = .all
     @State private var showApple = false
     @State private var query = ""
@@ -30,6 +31,9 @@ struct StartupView: View {
                 VStack(alignment: .leading, spacing: Orbe.Space.s7) {
                     if let reason = store.backgroundItemsUnavailable { backgroundBanner(reason) }
                     if let reason = store.loginItemsUnavailable { loginBanner(reason) }
+                    if helper.state != .enabled, source.contains(where: { $0.kind == .daemon && !$0.isApple }) {
+                        helperBanner
+                    }
                     content
                 }
                 .padding(.horizontal, Orbe.Densite.marge)
@@ -65,6 +69,7 @@ struct StartupView: View {
             HStack(spacing: Orbe.Space.s4) {
                 OrbeSegmented(selection: $filter, options: StartupFilter.allCases.map { ($0, $0.title) })
                 Spacer(minLength: Orbe.Space.s3)
+                if helper.state == .enabled { StartupLockButton() }
                 if let last = store.lastRefresh {
                     Text("Mis à jour à \(Self.time.string(from: last))")
                         .orbe(.texteS, Orbe.texte2).lineLimit(1)
@@ -115,6 +120,14 @@ struct StartupView: View {
     private func backgroundBanner(_ reason: String) -> some View {
         OrbePanel {
             OrbeRow(title: "Éléments d'arrière-plan illisibles", detail: reason, icon: "exclamationmark.triangle")
+        }
+    }
+
+    private var helperBanner: some View {
+        OrbePanel {
+            OrbeRow(title: "Daemons non modifiables",
+                    detail: "Le helper privilégié n'est pas installé ou pas autorisé (Réglages, Autorisations).",
+                    icon: "lock.slash")
         }
     }
 
@@ -241,6 +254,40 @@ struct StartupView: View {
     }()
 }
 
+// MARK: - Lock
+
+/// The lock in front of the daemons: closed, a click asks for the password; open,
+/// it shows the time left and a click closes it again.
+private struct StartupLockButton: View {
+    @ObservedObject private var lock = StartupLock.shared
+
+    var body: some View {
+        if let until = lock.unlockedUntil {
+            Button { lock.lock() } label: {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let left = max(0, Int(until.timeIntervalSince(context.date).rounded(.up)))
+                    label("lock.open", "Se referme dans \(left / 60):\(String(format: "%02d", left % 60))")
+                }
+            }
+            .buttonStyle(OrbeButtonStyle(compact: true))
+            .help("Refermer le cadenas")
+        } else {
+            Button { Task { await lock.unlock() } } label: {
+                label("lock", "Déverrouiller pour modifier les daemons")
+            }
+            .buttonStyle(OrbeButtonStyle(compact: true))
+            .help("Demande le mot de passe de l'administrateur")
+        }
+    }
+
+    private func label(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: Orbe.Space.s3) {
+            Image(systemName: icon).font(.system(size: 12, weight: .medium))
+            Text(text)
+        }
+    }
+}
+
 // MARK: - Row
 
 /// One startup item: icon, name, kind, state, action, and the details when expanded.
@@ -337,6 +384,8 @@ private struct StartupRow: View {
             if let code = item.lastExitCode { detail("Dernier code de sortie", code) }
             if let date = item.installedAt { detail("Installé le", Self.date.string(from: date)) }
             if case .none(let reason) = item.action { detail("Action", reason) }
+            StartupUsageView(pid: item.pid, isLoaded: item.isLoaded)
+                .padding(.top, Orbe.Space.s2)
             HStack(spacing: Orbe.Space.s3) {
                 if let path = revealPath {
                     Button("Afficher dans le Finder") { reveal(path) }.buttonStyle(OrbeButtonStyle(compact: true))
@@ -428,8 +477,7 @@ struct StartupView_Previews: PreviewProvider {
             sample("cylance", .globalAgent, "Cylance", "BlackBerry", pid: 301, sensitivity: .security("Cylance")),
             sample("mdm", .backgroundItem, "Profil entreprise", "Contoso", sensitivity: .managed),
             sample("old", .userAgent, "Outil disparu", "Inconnu", orphan: true),
-            sample("vpn", .daemon, "Service VPN", "Acme", pid: 90,
-                   action: .none("Demande le mot de passe, au lot suivant.")),
+            sample("vpn", .daemon, "Service VPN", "Acme", pid: 90, action: .disable),
             sample("cut", .loginItem, "Raccourcis", "Maxime Studio", byMultitool: true, action: .enable),
             sample("apple", .daemon, "Apple Push", "Apple", pid: 55, apple: true,
                    action: .none("Demande le mot de passe, au lot suivant.")),

@@ -1,4 +1,5 @@
 import AppKit
+import MultitoolShared
 
 /// Builds the startup inventory (docs/startup-lot1-brief.md, 3.1 and 3.2).
 /// Synchronous and slow (launchctl, plists, signatures, System Events): call it
@@ -32,7 +33,8 @@ enum StartupInventory {
         var key: String { label ?? program ?? parentApp ?? name.map { "name:\($0)" } ?? "?" }
     }
 
-    static func scan(journal: [StartupJournalEntry], backgroundItems: String?, backgroundItemsUnavailable: String?) -> Scan {
+    static func scan(journal: [StartupJournalEntry], backgroundItems: String?, backgroundItemsUnavailable: String?,
+                     helperEnabled: Bool) -> Scan {
         let uid = Int(getuid())
         let guiDomain = Launchd.guiDomain
         let gui = Launchd.services(domain: guiDomain)
@@ -206,7 +208,7 @@ enum StartupInventory {
             drafts.append(draft)
         }
 
-        let items = drafts.map { finish($0, journal: journal) }
+        let items = drafts.map { finish($0, journal: journal, helperEnabled: helperEnabled) }
             .sorted { ($0.publisher, $0.name) < ($1.publisher, $1.name) }
         return Scan(items: items, backgroundItemsUnavailable: backgroundItemsUnavailable,
                     loginItemsUnavailable: loginUnavailable)
@@ -314,7 +316,7 @@ enum StartupInventory {
         return manager.isExecutableFile(atPath: folder)
     }
 
-    private static func finish(_ draft: Draft, journal: [StartupJournalEntry]) -> StartupItem {
+    private static func finish(_ draft: Draft, journal: [StartupJournalEntry], helperEnabled: Bool) -> StartupItem {
         let journalKey = draft.kind == .loginItem ? draft.program : draft.label
         let entry = journalKey.flatMap { key in
             journal.first { $0.key == key && ($0.kind == .loginItem) == (draft.kind == .loginItem) }
@@ -374,7 +376,9 @@ enum StartupInventory {
         let action: StartupAction
         switch draft.kind {
         case _ where isApple: action = .none("Service de macOS.")
-        case .daemon: action = .none("Demande le mot de passe, au lot suivant.")
+        case .daemon where draft.label == HelperIdentity.label: action = .none("Service de Multitool.")
+        case .daemon where helperEnabled: action = draft.isDisabled ? .enable : .disable
+        case .daemon: action = .none("Demande le helper privilégié, à installer dans Réglages, Autorisations.")
         case .backgroundItem:
             action = .none("Aucune tâche launchd trouvée : se règle dans Réglages Système, Ouverture et extensions.")
         case .loginItem where draft.program == nil:
@@ -399,7 +403,8 @@ enum StartupInventory {
     static func dump() {
         let started = Date()
         let scan = scan(journal: StartupJournal().entries, backgroundItems: nil,
-                        backgroundItemsUnavailable: "Helper non utilisé en ligne de commande.")
+                        backgroundItemsUnavailable: "Helper non utilisé en ligne de commande.",
+                        helperEnabled: false)
         for item in scan.items where !item.isApple {
             let state = item.isDisabled ? "désactivé" : item.isLoaded ? (item.pid != nil ? "en cours" : "chargé") : "non chargé"
             let action: String
