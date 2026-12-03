@@ -113,12 +113,18 @@ final class StartupEngine {
         Log.startup.info("helper disableDaemon \(label, privacy: .public)")
         let result = await HelperClient.shared.disableDaemon(label: label, authorization: token)
         var messages: [String] = []
-        if !result.ok {
+        switch result.ok {
+        case nil:
+            // Maybe switched off: the entry stays, so "Tout réactiver" can undo it.
+            messages.append(Self.noAnswer(item.name))
+        case false?:
+            if !result.message.isEmpty { messages.append("« \(item.name) » : \(result.message)") }
             if let error = await onQueue({ journal in StartupActions.save { try journal.remove(kind: .daemon, key: label) } }) {
                 messages.append(error)
             }
+        case true?:
+            if !result.message.isEmpty { messages.append("« \(item.name) » : \(result.message)") }
         }
-        if !result.message.isEmpty { messages.insert("« \(item.name) » : \(result.message)", at: 0) }
         report(messages.isEmpty ? nil : messages.joined(separator: "\n"))
         refresh(forceBackground: false)
     }
@@ -141,12 +147,18 @@ final class StartupEngine {
         }
         Log.startup.info("helper enableDaemon \(label, privacy: .public)")
         let result = await HelperClient.shared.enableDaemon(label: label, bootstrap: bootstrap, authorization: token)
+        // No answer: maybe switched back on, the entry stays until the state is read again.
+        guard let ok = result.ok else { return Self.noAnswer(name) }
         var messages: [String] = []
         if !result.message.isEmpty { messages.append("« \(name) » : \(result.message)") }
-        if result.ok, let error = await onQueue({ journal in StartupActions.save { try journal.remove(kind: .daemon, key: label) } }) {
+        if ok, let error = await onQueue({ journal in StartupActions.save { try journal.remove(kind: .daemon, key: label) } }) {
             messages.append(error)
         }
         return messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
+
+    private static func noAnswer(_ name: String) -> String {
+        "« \(name) » : pas de réponse du helper, l'état sera relu."
     }
 
     /// The journal is touched on `queue` only.

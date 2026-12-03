@@ -33,7 +33,9 @@ final class HelperService: NSObject, MonitorHelperProtocol {
 
     func disableDaemon(_ label: String, authorization: Data, reply: @escaping (Bool, String) -> Void) {
         Activity.touch()
+        Activity.begin()
         DaemonControl.queue.async {
+            defer { Activity.end() }
             let (ok, message) = DaemonControl.disable(label: label, token: authorization)
             log.info("disable \(label, privacy: .public): ok=\(ok) \(message, privacy: .public)")
             Activity.touch()
@@ -43,7 +45,9 @@ final class HelperService: NSObject, MonitorHelperProtocol {
 
     func enableDaemon(_ label: String, bootstrap: Bool, authorization: Data, reply: @escaping (Bool, String) -> Void) {
         Activity.touch()
+        Activity.begin()
         DaemonControl.queue.async {
+            defer { Activity.end() }
             let (ok, message) = DaemonControl.enable(label: label, bootstrap: bootstrap, token: authorization)
             log.info("enable \(label, privacy: .public) bootstrap=\(bootstrap): ok=\(ok) \(message, privacy: .public)")
             Activity.touch()
@@ -93,15 +97,18 @@ final class HelperService: NSObject, MonitorHelperProtocol {
         // Read while it runs: a full pipe would block the tool.
         var output = Data()
         var errorData = Data()
+        let dataLock = NSLock()
         let readDone = DispatchGroup()
         readDone.enter()
         DispatchQueue(label: "helper.read.out").async {
-            output = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            dataLock.withLock { output = data }
             readDone.leave()
         }
         readDone.enter()
         DispatchQueue(label: "helper.read.err").async {
-            errorData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            dataLock.withLock { errorData = data }
             readDone.leave()
         }
         if finished.wait(timeout: .now() + timeout) == .timedOut {
@@ -113,13 +120,17 @@ final class HelperService: NSObject, MonitorHelperProtocol {
         guard readDone.wait(timeout: .now() + 2) == .success else {
             return ToolResult(status: process.terminationStatus, output: Data(), error: "")
         }
-        return ToolResult(status: process.terminationStatus, output: output,
-                          error: String(decoding: errorData, as: UTF8.self))
+        return dataLock.withLock {
+            ToolResult(status: process.terminationStatus, output: output,
+                       error: String(decoding: errorData, as: UTF8.self))
+        }
     }
 
     func exitForUpdate() {
         log.info("exit requested after an update")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { exit(0) }
+        // A daemon action in progress finishes first: the timers exit afterwards.
+        guard !Activity.isBusy else { return log.info("daemon action in progress, exit postponed") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { if !Activity.isBusy { exit(0) } }
     }
 
     static let executableDate: Double = currentExecutableDate()
@@ -136,12 +147,19 @@ final class HelperService: NSObject, MonitorHelperProtocol {
 
 /// Exits after a few idle minutes: launchd starts the helper again on the next
 /// request, so it costs nothing while the monitor is closed.
+/// Never while a daemon action is queued or running: launchctl could be left
+/// halfway and the app without an answer.
 enum Activity {
     private static var last = Date()
+    private static var running = 0
+    private static let lock = NSLock()
     static func touch() { DispatchQueue.main.async { last = Date() } }
+    static func begin() { lock.withLock { running += 1 } }
+    static func end() { lock.withLock { running -= 1 } }
+    static var isBusy: Bool { lock.withLock { running > 0 } }
     static func startIdleTimer() {
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-            if Date().timeIntervalSince(last) > 300 {
+            if Date().timeIntervalSince(last) > 300, !isBusy {
                 log.info("idle, exiting")
                 exit(0)
             }
@@ -149,7 +167,7 @@ enum Activity {
         // After an update the binary on disk is a new one, and the app refuses
         // to talk to a helper whose file is gone: exit so launchd starts the new one.
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
-            if HelperService.currentExecutableDate() != HelperService.executableDate {
+            if HelperService.currentExecutableDate() != HelperService.executableDate, !isBusy {
                 log.info("executable replaced, exiting")
                 exit(0)
             }
@@ -180,11 +198,22 @@ enum DaemonRight {
         ]
     }
 
+    /// The rule as the database holds it, nil when the right doesn't exist.
+    private static func stored() -> [String: Any]? {
+        var current: CFDictionary?
+        guard AuthorizationRightGet(HelperIdentity.daemonsRight, &current) == errAuthorizationSuccess else { return nil }
+        return current as? [String: Any]
+    }
+
+    /// The right exists with exactly our rule.
+    static var isConformant: Bool { stored().map(matches) ?? false }
+
+    /// Registers the right when it is missing. When it differs (any process may
+    /// create it before the helper, `config.add.` being `allow`), removes it first.
     static func register() {
         let name = HelperIdentity.daemonsRight
-        var current: CFDictionary?
-        if AuthorizationRightGet(name, &current) == errAuthorizationSuccess,
-           let stored = current as? [String: Any], matches(stored) {
+        let current = stored()
+        if let current, matches(current) {
             log.info("authorization right present")
             return
         }
@@ -195,6 +224,11 @@ enum DaemonRight {
             return
         }
         defer { AuthorizationFree(reference, []) }
+        if let current {
+            log.error("authorization right differs (keys \(current.keys.sorted().joined(separator: ","), privacy: .public)), replacing it")
+            let removed = AuthorizationRightRemove(reference, name)
+            if removed != errAuthorizationSuccess { log.error("authorization right removal failed, status \(removed)") }
+        }
         let status = AuthorizationRightSet(reference, name, definition as CFDictionary, nil, nil, nil)
         if status == errAuthorizationSuccess {
             log.info("authorization right registered")
@@ -203,12 +237,22 @@ enum DaemonRight {
         }
     }
 
-    /// The stored rule has every key of ours with the same value. `version` is
-    /// left out: the database may manage it.
+    /// Metadata the database adds or manages, ignored in the comparison.
+    private static let metadata: Set<String> = ["created", "modified", "version", "identifier", "requirement", "comment"]
+
+    /// Exactly our keys with our values, metadata aside. One tolerance: an extra
+    /// key whose value is boolean false or 0, the neutral default the database
+    /// may write for a flag (`extract-password`, `entitled`…), and `tries`. `mechanisms`,
+    /// `rule`, `k-of-n` or a flag set to true make the rule non-conformant.
     private static func matches(_ stored: [String: Any]) -> Bool {
-        for (key, value) in definition where key != "version" {
-            guard let found = stored[key] else { return false }
-            if !(found as AnyObject).isEqual(value) { return false }
+        let ours = definition.filter { !metadata.contains($0.key) }
+        for (key, value) in ours {
+            guard let found = stored[key], (found as AnyObject).isEqual(value) else { return false }
+        }
+        for (key, value) in stored where !metadata.contains(key) && ours[key] == nil {
+            // The number of password attempts: doesn't weaken the rule.
+            if key == "tries", value is NSNumber { continue }
+            guard let number = value as? NSNumber, number.intValue == 0 else { return false }
         }
         return true
     }
@@ -217,6 +261,12 @@ enum DaemonRight {
     /// holds Multitool's right now, without any interaction. Returns a French
     /// refusal, or nil.
     static func check(_ token: Data) -> String? {
+        // Read again at every action: the rule could have been changed since start.
+        guard isConformant else {
+            register()
+            return "La règle d'autorisation de Multitool n'était pas conforme : rien n'est fait. "
+                + "Refermez puis déverrouillez à nouveau le cadenas."
+        }
         guard token.count == kAuthorizationExternalFormLength else {
             return "Autorisation invalide : déverrouillez à nouveau le cadenas."
         }
@@ -263,27 +313,74 @@ enum DaemonControl {
         enum Source { case plist, serviceManagement, backgroundItem }
         var source: Source
         var plistPath: String?
-        var program: String
+        /// Every program launchd could start for it: the plist's, and the loaded job's.
+        var programs: [String]
         var isLoaded: Bool
     }
 
+    // MARK: Time budget
+
+    /// The whole action stays under 35 s, below the app's 40 s: each tool gets
+    /// its own limit, cut to what remains of this budget.
+    static let budget: TimeInterval = 33
+    /// Set at the start of each action. Only touched on `queue`.
+    private static var deadline = Date()
+
+    /// A fixed tool, within the budget. nil when it didn't answer in time, could
+    /// not start, or no time is left.
+    static func tool(_ path: String, _ arguments: [String], timeout nominal: TimeInterval) -> HelperService.ToolResult? {
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining >= 1 else {
+            log.error("\(path, privacy: .public) \(arguments.first ?? "", privacy: .public) skipped: time budget spent")
+            return nil
+        }
+        return HelperService.runResult(path, arguments, timeout: min(nominal, remaining))
+    }
+
+    /// Override switches of the system domain: label → disabled, nil when
+    /// launchctl didn't answer.
+    static func systemDisabled() -> [String: Bool]? {
+        guard let result = tool(launchctl, ["print-disabled", "system"], timeout: 5), result.status == 0 else { return nil }
+        var states: [String: Bool] = [:]
+        // Lines like "\t\t"com.x.helper" => disabled".
+        for line in result.text.split(separator: "\n") {
+            guard let arrow = line.range(of: "\" => ") else { continue }
+            let head = line[..<arrow.lowerBound]
+            guard let quote = head.firstIndex(of: "\"") else { continue }
+            let label = String(head[head.index(after: quote)...])
+            let value = line[arrow.upperBound...].trimmingCharacters(in: .whitespaces)
+            states[label] = value.hasPrefix("disabled") || value.hasPrefix("true")
+        }
+        return states
+    }
+
+    // MARK: Actions
+
     static func disable(label: String, token: Data) -> (Bool, String) {
+        deadline = Date().addingTimeInterval(budget)
         let daemon: Daemon
         switch checked(label: label, token: token, enabling: false) {
         case .failure(let refusal): return (false, refusal.message)
         case .success(let found): daemon = found
         }
         let target = "system/\(label)"
-        guard let result = HelperService.runResult(launchctl, ["disable", target], timeout: 10) else {
-            return (false, "launchctl n'a pas répondu, « \(label) » n'est pas désactivé.")
-        }
-        guard result.status == 0 else {
-            return (false, "Impossible de désactiver « \(label) » : \(result.message)")
+        if let result = tool(launchctl, ["disable", target], timeout: 5) {
+            guard result.status == 0 else {
+                return (false, "Impossible de désactiver « \(label) » : \(result.message)")
+            }
+        } else {
+            // Killed at the limit: the switch may have changed all the same.
+            guard let states = systemDisabled() else {
+                return (false, "launchctl n'a pas répondu, l'état de « \(label) » n'a pas pu être relu.")
+            }
+            guard states[label] == true else {
+                return (false, "launchctl n'a pas répondu, « \(label) » n'est pas désactivé.")
+            }
         }
         guard daemon.isLoaded else { return (true, "") }
-        // The job gets up to its ExitTimeOut (20 s at most) to quit.
-        guard let bootout = HelperService.runResult(launchctl, ["bootout", target], timeout: 25) else {
-            return (true, "« \(label) » ne se lancera plus, mais launchctl n'a pas confirmé son arrêt dans les 25 s.")
+        // The job gets its ExitTimeOut to quit, within what remains of the budget.
+        guard let bootout = tool(launchctl, ["bootout", target], timeout: 15) else {
+            return (true, "« \(label) » ne se lancera plus, mais launchctl n'a pas confirmé son arrêt à temps.")
         }
         if bootout.status != 0, bootout.status != 3, bootout.status != 113 { // 3, 113: already gone
             return (true, "« \(label) » ne se lancera plus, mais n'a pas pu être arrêté maintenant : \(bootout.message)")
@@ -292,24 +389,32 @@ enum DaemonControl {
     }
 
     static func enable(label: String, bootstrap: Bool, token: Data) -> (Bool, String) {
+        deadline = Date().addingTimeInterval(budget)
         let daemon: Daemon
         switch checked(label: label, token: token, enabling: true) {
         case .failure(let refusal): return (false, refusal.message)
         case .success(let found): daemon = found
         }
         let target = "system/\(label)"
-        guard let result = HelperService.runResult(launchctl, ["enable", target], timeout: 10) else {
-            return (false, "launchctl n'a pas répondu, « \(label) » n'est pas réactivé.")
-        }
-        guard result.status == 0 else {
-            return (false, "Impossible de réactiver « \(label) » : \(result.message)")
+        if let result = tool(launchctl, ["enable", target], timeout: 5) {
+            guard result.status == 0 else {
+                return (false, "Impossible de réactiver « \(label) » : \(result.message)")
+            }
+        } else {
+            guard let states = systemDisabled() else {
+                return (false, "launchctl n'a pas répondu, l'état de « \(label) » n'a pas pu être relu.")
+            }
+            // No override left also means enabled.
+            guard states[label] != true else {
+                return (false, "launchctl n'a pas répondu, « \(label) » n'est pas réactivé.")
+            }
         }
         // An app's daemon: enable only, launchd starts it on demand.
         guard bootstrap, daemon.source == .plist, let plist = daemon.plistPath, !daemon.isLoaded else {
             return (true, "")
         }
-        guard let load = HelperService.runResult(launchctl, ["bootstrap", "system", plist], timeout: 25) else {
-            return (true, "« \(label) » est réactivé, mais launchctl n'a pas confirmé son lancement dans les 25 s.")
+        guard let load = tool(launchctl, ["bootstrap", "system", plist], timeout: 15) else {
+            return (true, "« \(label) » est réactivé, mais launchctl n'a pas confirmé son lancement à temps.")
         }
         if load.status != 0, load.status != 37 { // 37: already loaded
             return (true, "« \(label) » est réactivé, mais n'a pas pu être lancé maintenant : \(load.message)")
@@ -323,22 +428,30 @@ enum DaemonControl {
     private static func checked(label: String, token: Data, enabling: Bool) -> Result<Daemon, Refusal> {
         // 1. The token.
         if let refusal = DaemonRight.check(token) { return .failure(Refusal(message: refusal)) }
-        // 2. The label.
+        // 2. The label, including the labels Apple declares in /System.
         if let refusal = checkLabel(label) { return .failure(Refusal(message: refusal)) }
-        // 3. The daemon, found by the helper.
-        guard let daemon = find(label: label, enabling: enabling) else {
-            return .failure(Refusal(message: "« \(label) » n'est pas un daemon tiers que Multitool sait retrouver."))
+        if isSystemLabel(label) {
+            return .failure(Refusal(message: "« \(label) » est un service de macOS : Multitool n'y touche pas."))
         }
-        // 4. Its program.
-        if let refusal = checkProgram(daemon.program, label: label) { return .failure(Refusal(message: refusal)) }
+        // 3. The daemon, found by the helper.
+        let daemon: Daemon
+        switch find(label: label, enabling: enabling) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let found): daemon = found
+        }
+        // 4. Its programs.
+        for program in daemon.programs {
+            if let refusal = checkProgram(program, label: label) { return .failure(Refusal(message: refusal)) }
+        }
         return .success(daemon)
     }
 
     // MARK: 2. Label
 
     static func checkLabel(_ label: String) -> String? {
+        // \A and \z: ICU's $ would accept a final line feed.
         let valid = label.utf8.count <= 255
-            && label.range(of: "^[A-Za-z0-9._-]{1,255}$", options: .regularExpression) != nil
+            && label.range(of: "\\A[A-Za-z0-9._-]{1,255}\\z", options: .regularExpression) != nil
         guard valid else { return "Label launchd invalide." }
         if label.lowercased().hasPrefix("com.apple.") {
             return "« \(label) » est un service d'Apple : Multitool n'y touche pas."
@@ -349,46 +462,91 @@ enum DaemonControl {
         return nil
     }
 
+    /// A label declared by a plist of macOS's own launchd folders, such as
+    /// `com.openssh.sshd`. Any user can register an app daemon under that label
+    /// with SMAppService: the label alone must be refused.
+    static func isSystemLabel(_ label: String) -> Bool {
+        let folders = ["/System/Library/LaunchDaemons", "/System/Library/LaunchAgents"]
+        for folder in folders where FileManager.default.fileExists(atPath: "\(folder)/\(label).plist") {
+            return true
+        }
+        for folder in folders {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+            for name in names where name.hasSuffix(".plist") {
+                let path = "\(folder)/\(name)"
+                if (NSDictionary(contentsOfFile: path)?["Label"] as? String) == label { return true }
+            }
+        }
+        return false
+    }
+
     // MARK: 3. Daemon
 
-    private static func find(label: String, enabling: Bool) -> Daemon? {
-        let detail = printDetail(label: label)
+    private static func find(label: String, enabling: Bool) -> Result<Daemon, Refusal> {
+        let unknown = Refusal(message: "« \(label) » n'est pas un daemon tiers que Multitool sait retrouver.")
+        let detail: Detail?
+        switch printDetail(label: label) {
+        case .noAnswer:
+            return .failure(Refusal(message: "launchctl n'a pas répondu : rien n'est fait pour « \(label) »."))
+        case .notLoaded: detail = nil
+        case .loaded(let found): detail = found
+        }
+        // A loaded job declared under /System is Apple's, whatever the source.
+        if let path = detail?.path, path.hasPrefix("/System/") {
+            return .failure(Refusal(message: "« \(label) » est un service de macOS : Multitool n'y touche pas."))
+        }
         // A plist of /Library/LaunchDaemons whose Label is this label.
-        if let plist = daemonPlist(label: label) {
-            var program = plist.program
-            if program == nil, let bundleProgram = plist.bundleProgram {
-                program = bundleProgramPath(bundleProgram, associated: plist.associated, detail: detail)
+        switch daemonPlist(label: label) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let plist?):
+            var programs: [String] = []
+            if let program = plist.program {
+                programs.append(program)
+            } else if let bundleProgram = plist.bundleProgram,
+                      let program = bundleProgramPath(bundleProgram, associated: plist.associated, detail: detail) {
+                programs.append(program)
             }
-            guard let program else {
+            if let detail {
+                // The loaded job must be this plist's, and its program is checked too.
+                guard detail.path == plist.path else {
+                    log.error("\(label, privacy: .public): loaded from \(detail.path ?? "?", privacy: .public), not \(plist.path, privacy: .public)")
+                    return .failure(Refusal(message: "« \(label) » chargé ne correspond pas à son fichier de /Library/LaunchDaemons : rien n'est fait."))
+                }
+                if let program = detail.program { programs.append(program) }
+            }
+            guard !programs.isEmpty else {
                 log.error("\(label, privacy: .public): plist without a program the helper can find")
-                return nil
+                return .failure(unknown)
             }
-            return Daemon(source: .plist, plistPath: plist.path, program: program, isLoaded: detail != nil)
+            return .success(Daemon(source: .plist, plistPath: plist.path, programs: programs, isLoaded: detail != nil))
+        case .success(nil): break
         }
         // An app's daemon declared with SMAppService, loaded.
         if let detail {
             guard detail.isSubmittedByServiceManagement else {
                 log.error("\(label, privacy: .public): loaded but neither in \(daemonsFolder, privacy: .public) nor from SMAppService")
-                return nil
+                return .failure(unknown)
             }
             guard let program = serviceManagementProgram(label: label, detail: detail) else {
                 log.error("\(label, privacy: .public): SMAppService daemon whose program can't be found")
-                return nil
+                return .failure(unknown)
             }
-            return Daemon(source: .serviceManagement, plistPath: nil, program: program, isLoaded: true)
+            var programs = [program]
+            if let reported = detail.program, reported != program { programs.append(reported) }
+            return .success(Daemon(source: .serviceManagement, plistPath: nil, programs: programs, isLoaded: true))
         }
         // An app's daemon already switched off, that launchctl no longer knows:
         // only to switch it back on, from its background item record.
-        guard enabling, let record = backgroundRecord(label: label) else { return nil }
+        guard enabling, let record = backgroundRecord(label: label) else { return .failure(unknown) }
         if let developer = record.developerName, developer.lowercased().hasPrefix("apple") {
             log.error("\(label, privacy: .public): background item published by Apple")
-            return nil
+            return .failure(unknown)
         }
         guard let program = recordProgram(record) else {
             log.error("\(label, privacy: .public): background item whose program can't be found")
-            return nil
+            return .failure(unknown)
         }
-        return Daemon(source: .backgroundItem, plistPath: nil, program: program, isLoaded: false)
+        return .success(Daemon(source: .backgroundItem, plistPath: nil, programs: [program], isLoaded: false))
     }
 
     struct PlistInfo {
@@ -401,7 +559,14 @@ enum DaemonControl {
     /// The plist of /Library/LaunchDaemons whose Label is `label`, read only when
     /// it is a regular file (no symbolic link), owned by root, that neither the
     /// group nor the others can write.
-    private static func daemonPlist(label: String) -> PlistInfo? {
+    private static func daemonPlist(label: String) -> Result<PlistInfo?, Refusal> {
+        // The folder itself: root's, and only root can add or replace a file.
+        var folder = stat()
+        guard lstat(daemonsFolder, &folder) == 0, (folder.st_mode & S_IFMT) == S_IFDIR, folder.st_uid == 0,
+              (folder.st_mode & (S_IWGRP | S_IWOTH)) == 0 else {
+            log.error("\(daemonsFolder, privacy: .public) is not root's or is writable by others")
+            return .failure(Refusal(message: "Le dossier \(daemonsFolder) n'est pas protégé : rien n'est fait."))
+        }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: daemonsFolder)) ?? []
         // The usual name first, then every other plist.
         let ordered = ["\(label).plist"] + names.filter { $0.hasSuffix(".plist") && $0 != "\(label).plist" }.sorted()
@@ -424,13 +589,13 @@ enum DaemonControl {
             case let single as String: associated = [single]
             default: associated = []
             }
-            return PlistInfo(
+            return .success(PlistInfo(
                 path: path,
                 program: dictionary["Program"] as? String ?? (dictionary["ProgramArguments"] as? [String])?.first,
                 bundleProgram: dictionary["BundleProgram"] as? String,
-                associated: associated)
+                associated: associated))
         }
-        return nil
+        return .success(nil)
     }
 
     /// `BundleProgram` is relative to the app's bundle: the program launchd
@@ -487,10 +652,12 @@ enum DaemonControl {
         }
     }
 
-    /// `launchctl print system/<label>`, nil when the daemon isn't loaded.
-    static func printDetail(label: String) -> Detail? {
-        guard let result = HelperService.runResult(launchctl, ["print", "system/\(label)"], timeout: 10),
-              result.status == 0 else { return nil }
+    enum PrintResult { case loaded(Detail), notLoaded, noAnswer }
+
+    /// `launchctl print system/<label>`.
+    static func printDetail(label: String) -> PrintResult {
+        guard let result = tool(launchctl, ["print", "system/\(label)"], timeout: 5) else { return .noAnswer }
+        guard result.status == 0 else { return .notLoaded }
         var detail = Detail()
         // Top-level "\tkey = value" lines; nested blocks have deeper indentation.
         for raw in result.text.split(separator: "\n") {
@@ -510,7 +677,7 @@ enum DaemonControl {
             default: break
             }
         }
-        return detail
+        return .loaded(detail)
     }
 
     // MARK: sfltool dumpbtm
@@ -527,7 +694,8 @@ enum DaemonControl {
     /// The daemon record of `sfltool dumpbtm` whose identifier is `label`
     /// (possibly behind a numeric type prefix, "16.").
     private static func backgroundRecord(label: String) -> Record? {
-        guard let data = HelperService.run("/usr/bin/sfltool", ["dumpbtm"], timeout: 10) else { return nil }
+        guard let result = tool("/usr/bin/sfltool", ["dumpbtm"], timeout: 10), result.status == 0 else { return nil }
+        let data = result.output
         var records: [Record] = []
         var current: Record?
         for raw in String(decoding: data, as: UTF8.self).split(separator: "\n") {
@@ -597,8 +765,8 @@ enum DaemonControl {
 
     private static func isSystemPath(_ path: String) -> Bool {
         if path.hasPrefix("/usr/local/") { return false }
-        return ["/System/", "/usr/", "/bin/", "/sbin/"].contains { path.hasPrefix($0) }
-            || ["/System", "/usr", "/bin", "/sbin"].contains(path)
+        return ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/"].contains { path.hasPrefix($0) }
+            || ["/System", "/usr", "/bin", "/sbin", "/Library/Apple"].contains(path)
     }
 
     private static func isSignedByApple(_ path: String) -> Bool {

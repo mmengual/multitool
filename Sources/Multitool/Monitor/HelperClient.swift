@@ -179,8 +179,9 @@ final class HelperClient: ObservableObject {
     }
 
     /// Switches the daemon `label` off through the helper. `authorization` is
-    /// `StartupLock.token()`.
-    nonisolated func disableDaemon(label: String, authorization: Data) async -> (ok: Bool, message: String) {
+    /// `StartupLock.token()`. `ok` is nil without an answer within 40 s or when
+    /// the connection is lost: the switch may have changed, the state is to be read again.
+    nonisolated func disableDaemon(label: String, authorization: Data) async -> (ok: Bool?, message: String) {
         await daemonAction { proxy, reply in
             proxy.disableDaemon(label, authorization: authorization, reply: reply)
         }
@@ -188,7 +189,7 @@ final class HelperClient: ObservableObject {
 
     /// Switches the daemon `label` back on through the helper, loading it when
     /// `bootstrap` is true.
-    nonisolated func enableDaemon(label: String, bootstrap: Bool, authorization: Data) async -> (ok: Bool, message: String) {
+    nonisolated func enableDaemon(label: String, bootstrap: Bool, authorization: Data) async -> (ok: Bool?, message: String) {
         await daemonAction { proxy, reply in
             proxy.enableDaemon(label, bootstrap: bootstrap, authorization: authorization, reply: reply)
         }
@@ -196,8 +197,9 @@ final class HelperClient: ObservableObject {
 
     private nonisolated func daemonAction(
         _ call: @escaping (MonitorHelperProtocol, @escaping (Bool, String) -> Void) -> Void
-    ) async -> (ok: Bool, message: String) {
-        let noAnswer = (ok: false, message: "Le helper privilégié n'a pas répondu.")
+    ) async -> (ok: Bool?, message: String) {
+        // nil: no answer, the action may or may not have happened.
+        let noAnswer: (ok: Bool?, message: String) = (ok: nil, message: "Le helper privilégié n'a pas répondu.")
         guard let connection = await connect() else { return noAnswer }
         return await withCheckedContinuation { continuation in
             let once = Once()
@@ -209,9 +211,9 @@ final class HelperClient: ObservableObject {
             } as? MonitorHelperProtocol
             guard let proxy else { once.run { continuation.resume(returning: noAnswer) }; return }
             call(proxy) { ok, message in
-                once.run { continuation.resume(returning: (ok: ok, message: message)) }
+                once.run { continuation.resume(returning: (ok: Optional(ok), message: message)) }
             }
-            // The helper gives launchctl up to 25 s to stop or load a daemon.
+            // The helper keeps a whole action under 35 s.
             DispatchQueue.global().asyncAfter(deadline: .now() + 40) {
                 once.run { continuation.resume(returning: noAnswer) }
             }
