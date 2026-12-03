@@ -15,6 +15,11 @@ enum Main {
             if !Permissions.accessibility { print("Accessibilité : absente") }
             exit(0)
         }
+        // `--startup-dump`: prints the startup inventory (third-party items) and exits, without starting the app.
+        if CommandLine.arguments.contains("--startup-dump") {
+            StartupInventory.dump()
+            exit(0)
+        }
         // `--menubar-toggle`: opens or closes the native overflow by AXPress, without starting the app.
         if CommandLine.arguments.contains("--menubar-toggle") {
             if let cause = MenuBarOverflow.toggleSync() {

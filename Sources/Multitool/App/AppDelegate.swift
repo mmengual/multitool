@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Development shortcuts: `--settings <pane>` opens the settings window
     /// on a pane, `--clipboard` opens the history panel, `--popover` the menu bar popover,
+    /// `--monitor` and `--monitor-startup` the monitor (on the Démarrage tab for the latter),
     /// `--update-in-background` checks for an update and installs it on quit.
     private func handleDevArguments() {
         let args = CommandLine.arguments
@@ -79,6 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if args.contains("--clipboard") { ClipboardPanelController.shared.show() }
         if args.contains("--monitor") { MonitorWindowController.shared.show() }
+        // `--monitor-startup`: same, on the Démarrage tab.
+        if args.contains("--monitor-startup") {
+            UserDefaults.standard.set(MonitorTab.startup.rawValue, forKey: MonitorTab.storageKey)
+            MonitorWindowController.shared.show()
+        }
         // `--stress-resize`: resizes the frontmost window 10 times a second for 30 s,
         // to reproduce layout freezes.
         if args.contains("--stress-resize") {

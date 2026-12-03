@@ -88,7 +88,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let pane { navigation.selection = pane }
         let window = self.window ?? makeWindow()
         self.window = window
-        NSApp.activate(ignoringOtherApps: true)
+        DockPresence.windowOpened(.settings)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
         window.makeFirstResponder(nil)
@@ -113,6 +113,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("MultitoolSettings")
         window.delegate = self
         return window
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        DockPresence.windowClosed(.settings)
     }
 }
 

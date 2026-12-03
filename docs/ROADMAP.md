@@ -134,9 +134,10 @@ de l'action, par la fenêtre standard de macOS. Un helper privilégié permanent
    poste, gros consommateurs par axe, liste « Anormal », historique court, origines
    douteuses, service de lecture privilégié. Fenêtre dédiée, résumé dans le popover,
    icône de la barre des menus teintée en cas d'anomalie.
-2. **Démarrage, lecture** : inventaire, noms lisibles, état, afficher dans le Finder.
-3. **Démarrage, actions** : désactiver et réactiver, avec le mot de passe pour ce
-   qui est système.
+2. **Démarrage, lecture et actions sans mot de passe** (écrit le 3 décembre 2026,
+   brief dans `docs/startup-lot1-brief.md`) : inventaire, noms lisibles, état,
+   désactiver et réactiver les agents et les éléments d'ouverture de session, journal.
+3. **Démarrage, daemons** : désactiver et réactiver avec le mot de passe.
 4. **Actions sur les processus** : quitter, forcer à quitter, ouvrir le dossier de
    l'exécutable.
 

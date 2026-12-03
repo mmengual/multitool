@@ -15,7 +15,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Window Mover | en place | Déplace ou redimensionne n'importe quelle fenêtre en maintenant des modificateurs et en glissant à la souris. |
 | Inversion ⌘ / ⌥ | en place | Inverse Commande et Option clavier par clavier, en pilotant le réglage Touches de modification de macOS. |
 | Partage de zone | en place | Diffuse une zone de l'écran dans une fenêtre invisible que Teams, Zoom ou Meet peuvent partager. |
-| Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Éléments de démarrage à venir. |
+| Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire et son état, et la désactivation des agents. |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
 | Captures d'écran | prévu | Captures et retouche, dans l'esprit de Shottr. |
 
@@ -58,15 +58,17 @@ Options de développement, à passer au binaire
 - `--clipboard` ouvre l'historique du presse-papiers ;
 - `--popover` ouvre le popover de la barre des menus ;
 - `--monitor` ouvre le moniteur ;
+- `--monitor-startup` ouvre le moniteur sur l'onglet Démarrage ;
 - `--stress-resize` redimensionne la fenêtre au premier plan 10 fois par seconde pendant 30 s ;
 - `--snapshot <fichier.png>` dessine la fenêtre au premier plan dans un PNG au bout de 12 s,
   sans autorisation d'enregistrement de l'écran ;
 - `--update-in-background` cherche une mise à jour sans fenêtre et l'installe à la fermeture.
 
-Commandes de la barre des menus, traitées sans démarrer l'app (pas d'icône, pas de fenêtre) :
+Commandes traitées sans démarrer l'app (pas d'icône, pas de fenêtre) :
 
 - `--menubar-dump` liste les icônes de la barre lues par l'Accessibilité et dit si
   l'indicateur du déroulé de macOS est présent ;
+- `--startup-dump` imprime l'inventaire Démarrage, une ligne par élément tiers, sans le helper ;
 - `--menubar-toggle` ouvre ou ferme le déroulé de macOS, imprime `toggle: ok` ou la cause
   de l'échec et sort en code 1 dans ce cas.
 

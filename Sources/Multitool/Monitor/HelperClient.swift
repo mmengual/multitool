@@ -115,6 +115,29 @@ final class HelperClient: ObservableObject {
         }
     }
 
+    /// Raw `sfltool dumpbtm` output read by the helper, or nil when the helper
+    /// isn't available or the reading failed.
+    nonisolated func backgroundItems() async -> String? {
+        guard let connection = await connect() else { return nil }
+        return await withCheckedContinuation { continuation in
+            let once = Once()
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                Log.monitor.error("helper XPC error: \(error.localizedDescription, privacy: .public)")
+                once.run { continuation.resume(returning: nil) }
+                let signing = (error as NSError).code == 4102
+                Task { @MainActor in self.backOff(seconds: signing ? 360 : 10) }
+            } as? MonitorHelperProtocol
+            guard let proxy else { once.run { continuation.resume(returning: nil) }; return }
+            proxy.backgroundItems { data in
+                once.run { continuation.resume(returning: data.isEmpty ? nil : String(decoding: data, as: UTF8.self)) }
+            }
+            // The helper gives sfltool 10 s at most.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 12) {
+                once.run { continuation.resume(returning: nil) }
+            }
+        }
+    }
+
     // MARK: - Connection
 
     private func backOff(seconds: TimeInterval) {

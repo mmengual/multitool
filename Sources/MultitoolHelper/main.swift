@@ -4,7 +4,8 @@ import MultitoolShared
 import os.log
 
 // Multitool's privileged helper. launchd starts it as root on demand, when the
-// app connects to its Mach service. It only reads process counters and answers
+// app connects to its Mach service. It only reads process counters and the
+// background items list (sfltool dumpbtm), and answers
 // nothing to a client that isn't Multitool signed with the same team.
 
 private let log = Logger(subsystem: "com.mmengual.multitool", category: "Helper")
@@ -18,6 +19,46 @@ final class HelperService: NSObject, MonitorHelperProtocol {
         Activity.touch()
         let data = (try? JSONEncoder().encode(ProcessSampler.snapshot())) ?? Data()
         reply(data)
+    }
+
+    func backgroundItems(reply: @escaping (Data) -> Void) {
+        Activity.touch()
+        DispatchQueue.global(qos: .utility).async {
+            reply(Self.run("/usr/bin/sfltool", ["dumpbtm"], timeout: 10) ?? Data())
+        }
+    }
+
+    /// Runs a fixed tool and returns its standard output, nil when it fails or
+    /// takes longer than `timeout` seconds (the tool is then terminated).
+    static func run(_ tool: String, _ arguments: [String], timeout: TimeInterval) -> Data? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        do { try process.run() } catch {
+            log.error("\(tool, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        // Read while it runs: a full pipe would block the tool.
+        var output = Data()
+        let reader = DispatchQueue(label: "helper.read")
+        let readDone = DispatchSemaphore(value: 0)
+        reader.async {
+            output = pipe.fileHandleForReading.readDataToEndOfFile()
+            readDone.signal()
+        }
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
+            log.error("\(tool, privacy: .public) timed out")
+            process.terminate()
+            _ = readDone.wait(timeout: .now() + 1)
+            return nil
+        }
+        _ = readDone.wait(timeout: .now() + 2)
+        return process.terminationStatus == 0 ? output : nil
     }
 
     func exitForUpdate() {

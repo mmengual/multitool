@@ -13,7 +13,7 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
         self.window = window
         ResourceMonitor.shared.setWindowOpen(true)
         HelperClient.shared.refresh()
-        NSApp.activate(ignoringOtherApps: true)
+        DockPresence.windowOpened(.monitor)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
         window.makeFirstResponder(nil)
@@ -41,11 +41,29 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        Task { @MainActor in ResourceMonitor.shared.setWindowOpen(false) }
+        Task { @MainActor in
+            ResourceMonitor.shared.setWindowOpen(false)
+            DockPresence.windowClosed(.monitor)
+        }
+    }
+}
+
+/// The two tabs of the monitor, kept across window reopenings.
+enum MonitorTab: String, CaseIterable {
+    case diagnostic, startup
+
+    static let storageKey = "monitorTab"
+
+    var title: String {
+        switch self {
+        case .diagnostic: return "Diagnostic"
+        case .startup: return "Démarrage"
+        }
     }
 }
 
 struct MonitorRootView: View {
+    @AppStorage(MonitorTab.storageKey) private var tab: MonitorTab = .diagnostic
     @ObservedObject private var monitor = ResourceMonitor.shared
     @ObservedObject private var helper = HelperClient.shared
     @State private var axis: MonitorAxis = .cpu
@@ -55,15 +73,20 @@ struct MonitorRootView: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Orbe.filet).frame(height: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Orbe.Space.s7) {
-                    if !monitor.privileged, monitor.unreadable > 0 || helper.state != .enabled { accessBanner }
-                    tiles
-                    anomalies
-                    consumers
-                    if !monitor.suspects.isEmpty { suspects }
+            switch tab {
+            case .diagnostic:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Orbe.Space.s7) {
+                        if !monitor.privileged, monitor.unreadable > 0 || helper.state != .enabled { accessBanner }
+                        tiles
+                        anomalies
+                        consumers
+                        if !monitor.suspects.isEmpty { suspects }
+                    }
+                    .padding(Orbe.Densite.marge)
                 }
-                .padding(Orbe.Densite.marge)
+            case .startup:
+                StartupView().padding(.top, Orbe.Space.s5)
             }
         }
         .background(Orbe.fond)
@@ -78,10 +101,13 @@ struct MonitorRootView: View {
         HStack(alignment: .center, spacing: Orbe.Space.s5) {
             VStack(alignment: .leading, spacing: Orbe.Space.s2) {
                 Text("Moniteur").orbe(.titre2)
-                Text("\(compte(monitor.processCount, "processus", "processus")) · mesure toutes les 2 s · 10 dernières minutes")
+                Text(tab == .diagnostic
+                     ? "\(compte(monitor.processCount, "processus", "processus")) · mesure toutes les 2 s · 10 dernières minutes"
+                     : "Ce qui se lance tout seul à l'ouverture de session")
                     .orbe(.texte, Orbe.texte2)
             }
             Spacer()
+            OrbeSegmented(selection: $tab, options: MonitorTab.allCases.map { ($0, $0.title) })
             if monitor.privileged {
                 OrbeBadge(ton: .hausse, text: "Lecture complète")
             } else {
