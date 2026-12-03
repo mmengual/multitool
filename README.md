@@ -136,6 +136,7 @@ Sources/Multitool/
   WindowMover/     déplacement et redimensionnement des fenêtres
   RegionShare/     sélection de zone, capture ScreenCaptureKit, fenêtre de partage
   Monitor/         échantillonnage, anomalies, service de lecture, nettop
+  Startup/         inventaire Démarrage (launchd, ouverture de session, BTM), actions, journal
 Sources/MultitoolShared/  protocole XPC et lecture des processus, communs à l'app et au service
 Sources/MultitoolHelper/  service de lecture privilégié (daemon launchd)
 ```
