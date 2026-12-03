@@ -44,6 +44,7 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
         Task { @MainActor in
             ResourceMonitor.shared.setWindowOpen(false)
             DockPresence.windowClosed(.monitor)
+            StartupLock.shared.lock()
         }
     }
 }

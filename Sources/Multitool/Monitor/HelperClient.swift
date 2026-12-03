@@ -2,7 +2,9 @@ import Foundation
 import ServiceManagement
 import MultitoolShared
 
-/// Installs and talks to the read-only privileged helper.
+/// Installs and talks to the privileged helper: reading root's processes and
+/// background items, and switching third-party daemons off or back on behind
+/// the startup lock (`StartupLock`).
 ///
 /// The helper is a launchd daemon declared in the app bundle
 /// (Contents/Library/LaunchDaemons) and registered with SMAppService. macOS
@@ -138,7 +140,94 @@ final class HelperClient: ObservableObject {
         }
     }
 
+    /// True when the helper answers with the current protocol version within
+    /// 3 s. An outdated helper is asked to exit, and after 5 s for launchd to
+    /// start the new binary, asked once more. The helper registers the startup
+    /// right at start, so this comes before any unlocking.
+    nonisolated func ensureRunning() async -> Bool {
+        for attempt in 0..<2 {
+            let version = await identityVersion()
+            if version == HelperIdentity.protocolVersion { return true }
+            guard attempt == 0 else { break }
+            Log.monitor.info("helper not ready (version \(version ?? -1)), waiting for its restart")
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            // Snapshot calls failing meanwhile may have set a back-off.
+            await MainActor.run { self.resetConnection() }
+        }
+        return false
+    }
+
+    /// The running helper's protocol version, nil without an answer in 3 s.
+    /// An outdated helper is asked to exit.
+    private nonisolated func identityVersion() async -> Int? {
+        guard let connection = await connect() else { return nil }
+        return await withCheckedContinuation { continuation in
+            let once = Once()
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                Log.monitor.error("helper XPC error: \(error.localizedDescription, privacy: .public)")
+                once.run { continuation.resume(returning: nil) }
+            } as? MonitorHelperProtocol
+            guard let proxy else { once.run { continuation.resume(returning: nil) }; return }
+            proxy.identity { version, _ in
+                if version != HelperIdentity.protocolVersion { proxy.exitForUpdate() }
+                once.run { continuation.resume(returning: version) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+                once.run { continuation.resume(returning: nil) }
+            }
+        }
+    }
+
+    /// Switches the daemon `label` off through the helper. `authorization` is
+    /// `StartupLock.token()`.
+    nonisolated func disableDaemon(label: String, authorization: Data) async -> (ok: Bool, message: String) {
+        await daemonAction { proxy, reply in
+            proxy.disableDaemon(label, authorization: authorization, reply: reply)
+        }
+    }
+
+    /// Switches the daemon `label` back on through the helper, loading it when
+    /// `bootstrap` is true.
+    nonisolated func enableDaemon(label: String, bootstrap: Bool, authorization: Data) async -> (ok: Bool, message: String) {
+        await daemonAction { proxy, reply in
+            proxy.enableDaemon(label, bootstrap: bootstrap, authorization: authorization, reply: reply)
+        }
+    }
+
+    private nonisolated func daemonAction(
+        _ call: @escaping (MonitorHelperProtocol, @escaping (Bool, String) -> Void) -> Void
+    ) async -> (ok: Bool, message: String) {
+        let noAnswer = (ok: false, message: "Le helper privilégié n'a pas répondu.")
+        guard let connection = await connect() else { return noAnswer }
+        return await withCheckedContinuation { continuation in
+            let once = Once()
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                Log.monitor.error("helper XPC error: \(error.localizedDescription, privacy: .public)")
+                once.run { continuation.resume(returning: noAnswer) }
+                let signing = (error as NSError).code == 4102
+                Task { @MainActor in self.backOff(seconds: signing ? 360 : 10) }
+            } as? MonitorHelperProtocol
+            guard let proxy else { once.run { continuation.resume(returning: noAnswer) }; return }
+            call(proxy) { ok, message in
+                once.run { continuation.resume(returning: (ok: ok, message: message)) }
+            }
+            // The helper gives launchctl up to 25 s to stop or load a daemon.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 40) {
+                once.run { continuation.resume(returning: noAnswer) }
+            }
+        }
+    }
+
     // MARK: - Connection
+
+    /// Drops the connection and any back-off, so the next call reaches the
+    /// helper launchd starts anew.
+    private func resetConnection() {
+        retryAfter = nil
+        connection?.invalidate()
+        connection = nil
+        checkedIdentity = false
+    }
 
     private func backOff(seconds: TimeInterval) {
         retryAfter = Date().addingTimeInterval(seconds)

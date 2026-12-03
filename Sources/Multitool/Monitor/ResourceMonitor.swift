@@ -21,6 +21,7 @@ enum MonitorAxis: String, CaseIterable, Identifiable {
 struct ProcessRow: Identifiable {
     let id: String
     let pid: Int32
+    let ppid: Int32
     let name: String
     let path: String?
     let uid: UInt32
@@ -146,7 +147,7 @@ actor MonitorEngine {
                 let ownerInfo = ExecutableCatalog.shared.info(for: owner)
                 if ownerInfo.appPath != nil { info = ownerInfo.asGroup(keeping: info) }
             }
-            var row = ProcessRow(id: sample.key, pid: sample.pid, name: sample.name, path: sample.path,
+            var row = ProcessRow(id: sample.key, pid: sample.pid, ppid: sample.ppid, name: sample.name, path: sample.path,
                                  uid: sample.uid, hasUsage: sample.hasUsage)
             if sample.hasUsage {
                 row.memory = sample.footprint
