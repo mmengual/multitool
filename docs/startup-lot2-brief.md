@@ -27,8 +27,10 @@ mot de passe de Maxime une fois) et un daemon de test (`/bin/sleep`, retiré ens
    sans redémarrer ?
 2. Un daemon d'app déclaré par `SMAppService` (exemple : le helper de NordVPN s'il est
    de ce type) reste-t-il coupé après un redémarrage ?
-3. Le droit enregistré par le helper (voir 3.1) : la fenêtre de mot de passe affiche-t-elle
-   le texte de Multitool, et le jeton est-il refusé par le helper au-delà de 5 minutes ?
+3. Le droit inscrit par le helper (voir 3.2) : la fenêtre de mot de passe affiche-t-elle
+   le texte de Multitool, l'inscription passe-t-elle en root, y compris pour modifier un
+   droit existant, et le helper refuse-t-il le jeton dans 3 cas : après 300 s, après
+   `AuthorizationFree` avec destruction des droits, après un `kill -9` de l'app ?
 4. Cylance : que répond `bootout` sur un agent qui se protège lui-même ? Mesure en
    lecture seule ou avec annulation immédiate, à faire seulement avec l'accord de Maxime.
 
@@ -71,36 +73,63 @@ l'historique de consommation sur disque.
 
 ### 3.2 Helper, protocole v3
 
-2 méthodes ajoutées à `MonitorHelperProtocol` :
+Corrigé le 3 décembre 2026 après la relecture du plan (constats 1 à 11).
 
-```
-disableDaemon(label:, authorization: Data, reply: (Bool, String) -> Void)
-enableDaemon(label:, plistPath: String?, authorization: Data, reply: (Bool, String) -> Void)
-```
+2 méthodes ajoutées à `MonitorHelperProtocol` (signatures en 3.6). Le client ne
+transmet que le label, le jeton et, pour rétablir, s'il faut relancer le daemon. Aucun
+chemin ne vient de l'app : le helper retrouve lui-même le plist et le programme.
 
 Avant d'agir, le helper vérifie dans cet ordre et refuse au premier échec, avec un
 message en français :
 
-1. le jeton : `AuthorizationCreateFromExternalForm`, puis `AuthorizationCopyRights`
-   sur le seul droit de Multitool, sans interaction ;
-2. le label : lettres, chiffres, `.`, `-`, `_`, ni `com.apple.` ni le label du helper
-   lui-même (couper le helper casserait le cadenas et la lecture complète) ;
-3. le daemon existe : `launchctl print system/<label>` répond, ou un plist de
-   `/Library/LaunchDaemons` porte ce label ;
-4. pour `enableDaemon` avec un plist : le chemin réel est directement dans
-   `/Library/LaunchDaemons`, le fichier appartient à root, son `Label` est le label demandé ;
-5. le programme du daemon n'est ni dans `/System` ni signé par Apple.
+1. le jeton : exactement 32 octets (`kAuthorizationExternalFormLength`), puis
+   `AuthorizationCreateFromExternalForm` et `AuthorizationCopyRights` sur le seul droit
+   de Multitool, avec `extendRights` et sans `interactionAllowed`. Tout autre statut que
+   le succès est un refus ;
+2. le label : expression ASCII ancrée `^[A-Za-z0-9._-]{1,255}$`, pas de préfixe
+   `com.apple.`, pas le label du helper lui-même (le couper casserait le cadenas et la
+   lecture complète) ;
+3. le daemon est retrouvé par le helper, dans cet ordre :
+   - un plist de `/Library/LaunchDaemons` dont le `Label` est ce label, lu après `lstat` :
+     pas de lien symbolique, propriétaire root, ni le groupe ni les autres ne peuvent
+     l'écrire ;
+   - sinon `launchctl print system/<label>`, qui doit le dire déclaré par
+     `SMAppService` (daemon d'app chargé) ;
+   - sinon, pour rétablir un daemon d'app déjà coupé, que `launchctl` ne connaît plus,
+     un enregistrement de type daemon dans `sfltool dumpbtm` pour ce label, dont
+     l'éditeur n'est pas Apple. `print-disabled` ne suffit pas : il rendrait
+     réactivables des services Apple coupés par défaut, comme `com.openssh.sshd` ;
+4. le programme, tiré du plist, de `launchctl print` ou de l'enregistrement BTM, jamais
+   de l'app : ni dans `/System`, `/usr` hors `/usr/local`, `/bin` ou `/sbin`, ni conforme
+   à l'exigence de signature `anchor apple` (qui ne vise qu'Apple, contrairement à
+   `anchor apple generic`). Cela arrête aussi les services Apple sous un autre préfixe,
+   comme `org.cups.cupsd`.
 
 Actions, toujours par `/bin/launchctl` avec des arguments fixés par le helper :
 
 - couper : `disable system/<label>`, puis `bootout system/<label>` s'il est chargé
   (délai 25 s, comme pour les agents) ;
-- rétablir : `enable system/<label>`, puis `bootstrap system <plist>` quand le plist
-  existe et que le daemon n'est pas chargé. Daemon d'app : `enable` seul.
+- rétablir : `enable system/<label>`, puis `bootstrap system <plist>` seulement si
+  l'app le demande (`bootstrap = true`, calculé depuis le journal comme pour les agents),
+  qu'un plist existe et que le daemon n'est pas chargé. Daemon d'app : `enable` seul.
 
-Aucun fichier n'est écrit, déplacé ou supprimé. Chaque action est notée dans le journal
-système (`Logger`, catégorie `Helper`) avec le label et le résultat. `protocolVersion`
-passe à 3, le redémarrage du helper après mise à jour reste celui d'aujourd'hui.
+Aucun fichier n'est écrit, déplacé ou supprimé. Chaque action appelle `Activity.touch()`
+et est notée dans le journal système (`Logger`, catégorie `Helper`) avec le label et le
+résultat. `protocolVersion` passe à 3, le redémarrage du helper après mise à jour reste
+celui d'aujourd'hui.
+
+Le droit : au démarrage, avant `listener.resume()`, le helper lit le droit avec
+`AuthorizationRightGet`. S'il manque ou diffère, il l'inscrit avec `AuthorizationRightSet`
+et une référence d'autorisation qu'il crée lui-même, puis journalise le statut. La règle
+est un dictionnaire explicite, jamais une règle nommée de macOS, qui ignorerait le délai
+et le partage voulus : `class = user`, `group = admin`, `authenticate-user = true`,
+`shared = false`, `timeout = 300`, `allow-root = false` (sinon le helper root obtiendrait
+le droit sans mot de passe), `session-owner = false`, `version = 1`, et le texte de la
+fenêtre en `default-prompt`.
+
+Risque résiduel, accepté : une app Multitool compromise qui tient un jeton valide peut
+couper un agent de sécurité ou un daemon imposé par le MDM. La confirmation qui nomme le
+risque n'existe que dans l'app.
 
 ### 3.3 App : actions et journal
 
@@ -109,7 +138,10 @@ passe à 3, le redémarrage du helper après mise à jour reste celui d'aujourd'
 - Bouton d'un daemon, cadenas fermé : un clic propose de déverrouiller (même fenêtre de
   mot de passe), puis enchaîne l'action. Cadenas ouvert : l'action part directement.
 - Journal : même entrée qu'un agent, type `daemon`, état d'avant « chargé » ou
-  « non chargé ». L'entrée est écrite dès que le helper confirme le `disable`.
+  « non chargé ». L'entrée est écrite avant l'appel au helper et retirée seulement si
+  le helper répond `ok = false`. Un délai dépassé ou une connexion perdue la laissent :
+  un daemon coupé sans réponse reste ainsi rattrapable par « Tout réactiver ». Rien
+  n'est coupé quand le journal est illisible, comme pour les agents.
 - « Tout réactiver » : s'il y a des daemons dans le journal et que le cadenas est fermé,
   il le déverrouille d'abord. Si Maxime annule, les agents et les éléments d'ouverture
   de session sont remis, et un message dit quels daemons restent coupés.
@@ -135,6 +167,79 @@ passe à 3, le redémarrage du helper après mise à jour reste celui d'aujourd'
   Absent quand le helper n'est pas autorisé, avec une ligne qui renvoie à son installation.
 - Lignes de daemon : bouton Désactiver ou Réactiver, comme les agents.
 - Ligne dépliée : un bloc Consommation sous les détails actuels.
+
+### 3.6 Interfaces (écrites avant le code)
+
+`Sources/MultitoolShared/HelperProtocol.swift` :
+
+```swift
+// MonitorHelperProtocol, ajouts
+func disableDaemon(_ label: String, authorization: Data, reply: @escaping (Bool, String) -> Void)
+func enableDaemon(_ label: String, bootstrap: Bool, authorization: Data, reply: @escaping (Bool, String) -> Void)
+// HelperIdentity
+public static let protocolVersion = 3
+public static let daemonsRight = "com.mmengual.multitool.startup.daemons"
+```
+
+`reply(ok, message)` : `ok` dit si l'interrupteur launchd a changé (`disable` ou
+`enable` réussi). `message` est vide si tout s'est fait, sinon il porte en français
+l'erreur (`ok = false`) ou l'avertissement (`ok = true`, par exemple arrêt non
+confirmé). L'inscription du droit est décrite en 3.2.
+
+`Sources/Multitool/Monitor/HelperClient.swift` :
+
+```swift
+nonisolated func ensureRunning() async -> Bool          // identity en v3, 3 s au plus, sinon attend le redémarrage du helper (5 s)
+nonisolated func disableDaemon(label: String, authorization: Data) async -> (ok: Bool, message: String)
+nonisolated func enableDaemon(label: String, bootstrap: Bool, authorization: Data) async -> (ok: Bool, message: String)
+```
+
+Délai de 40 s pour les 2 actions, `(false, "Le helper privilégié n'a pas répondu.")`
+au-delà ou sans connexion.
+
+`Sources/Multitool/Startup/StartupLock.swift` :
+
+```swift
+@MainActor final class StartupLock: ObservableObject {
+    static let shared: StartupLock
+    @Published private(set) var unlockedUntil: Date?   // nil = fermé
+    var isUnlocked: Bool
+    func unlock() async -> Bool   // false si annulé ou refusé, sans message
+    func lock()                   // détruit les droits, idempotent
+    func token() -> Data?         // forme externe, nil si fermé
+}
+```
+
+`unlock()` appelle d'abord `HelperClient.ensureRunning()` (le droit doit être inscrit
+avant la demande), puis `AuthorizationCopyRights` hors du fil principal. Fermeture
+automatique 300 s après le déverrouillage. `MonitorWindowController.windowWillClose`
+appelle `lock()`.
+
+`Sources/Multitool/Monitor/ResourceMonitor.swift` : `ProcessRow` gagne `let ppid: Int32`.
+
+`Sources/Multitool/Startup/StartupUsage.swift` :
+
+```swift
+struct ServiceUsage: Equatable {
+    var cpu: Double, memory: UInt64, energy: Double
+    var diskRead: Double, diskWrite: Double, netIn: Double, netOut: Double
+    var processCount: Int
+    var unreadable: Int      // processus du service dont macOS refuse les compteurs
+}
+enum StartupUsage {
+    static func usage(rootPID: Int32, rows: [ProcessRow]) -> ServiceUsage?   // nil si le PID n'est pas dans rows
+}
+```
+
+`StartupStore.enableAllFromJournal()` garde sa signature. Le moteur sépare le journal en
+2 : les agents et les éléments d'ouverture de session sont remis comme aujourd'hui, puis,
+s'il reste des daemons, il déverrouille (`StartupLock.unlock()`) et les rétablit un par
+un. Si le cadenas reste fermé, `actionError` nomme les daemons restés coupés.
+
+`StartupInventory.scan` gagne le paramètre `helperEnabled: Bool`. Un daemon tiers a
+l'action `.disable` ou `.enable` si `helperEnabled`, sinon `.none("Demande le helper
+privilégié, à installer dans Réglages, Autorisations.")`. Le helper de Multitool
+lui-même a `.none("Service de Multitool.")`.
 
 ## 4. Découpage
 
