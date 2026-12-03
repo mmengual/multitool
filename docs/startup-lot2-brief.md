@@ -275,3 +275,20 @@ lui-même a `.none("Service de Multitool.")`.
    ou bouton grisé tant que le cadenas n'est pas ouvert ?
 2. Version : publier la 0.7.0 à la fin du lot après l'essai à l'écran (proposé), ou
    comme la 0.6.0, sans essai ?
+
+## 7. Après la relecture de sécurité du helper (3 décembre 2026)
+
+Corrigé : label déclaré sous `/System/Library` refusé quelle que soit la source (un
+enregistrement `SMAppService` d'un autre programme pouvait sinon faire réactiver
+`com.openssh.sshd`), règle du droit comparée clé à clé et relue à chaque action
+(macOS laisse tout processus créer un droit qui n'existe pas encore), état relu après
+un `launchctl` sans réponse et entrée du journal gardée côté app, budget du helper
+ramené à 33 s, pas de sortie du helper pendant une action.
+
+Laissé, mineur : les replis LaunchServices ne contrôlent qu'une copie de l'app quand
+plusieurs portent le même identifiant.
+
+À vérifier au premier essai : `security authorizationdb read
+com.mmengual.multitool.startup.daemons`. Le helper accepte dans la règle inscrite une
+clé en plus de la nôtre si elle vaut `false` ou `0`, ou si c'est `tries`, faute d'avoir
+pu lire ce que macOS y ajoute lui-même.

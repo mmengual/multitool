@@ -15,7 +15,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Window Mover | en place | Déplace ou redimensionne n'importe quelle fenêtre en maintenant des modificateurs et en glissant à la souris. |
 | Inversion ⌘ / ⌥ | en place | Inverse Commande et Option clavier par clavier, en pilotant le réglage Touches de modification de macOS. |
 | Partage de zone | en place | Diffuse une zone de l'écran dans une fenêtre invisible que Teams, Zoom ou Meet peuvent partager. |
-| Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire et son état, et la désactivation des agents. |
+| Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
 | Captures d'écran | prévu | Captures et retouche, dans l'esprit de Shottr. |
 
@@ -138,7 +138,7 @@ Sources/Multitool/
   Monitor/         échantillonnage, anomalies, service de lecture, nettop
   Startup/         inventaire Démarrage (launchd, ouverture de session, BTM), actions, journal
 Sources/MultitoolShared/  protocole XPC et lecture des processus, communs à l'app et au service
-Sources/MultitoolHelper/  service de lecture privilégié (daemon launchd)
+Sources/MultitoolHelper/  service privilégié (daemon launchd) : lecture, couper et rétablir un daemon tiers
 ```
 
 - Ajouter un module : un dossier, une entrée dans `SettingsCatalog`
@@ -157,10 +157,17 @@ Sources/MultitoolHelper/  service de lecture privilégié (daemon launchd)
 - Moniteur, lecture complète : macOS refuse à un utilisateur les compteurs des processus
   de root. `MultitoolHelper` est un daemon déclaré dans
   `Contents/Library/LaunchDaemons` et enregistré par `SMAppService.daemon` : l'utilisateur
-  l'autorise une fois (Réglages Système → Général → Ouverture et extensions). Il ne fait
-  que lire, n'accepte que Multitool signé par l'équipe `UGUP3H993V`, et l'app ne parle qu'à
+  l'autorise une fois (Réglages Système → Général → Ouverture et extensions). Il
+  n'accepte que Multitool signé par l'équipe `UGUP3H993V`, et l'app ne parle qu'à
   un service signé de même (`MultitoolShared/HelperProtocol.swift`). Il s'arrête seul après
-  5 minutes sans demande. Après une mise à jour, l'app lui demande de quitter pour que
+  5 minutes sans demande.
+- Cadenas des daemons (`Startup/StartupLock.swift`) : le helper inscrit le droit
+  `com.mmengual.multitool.startup.daemons` dans la base d'autorisations de macOS (admin,
+  300 s, non partagé). L'app le demande par la fenêtre de mot de passe de macOS et joint
+  sa forme externe à chaque action. Le helper ne coupe ou ne rétablit un daemon
+  qu'avec ce jeton, jamais un service Apple ni lui-même, retrouve seul le plist et le
+  programme, et ne touche aucun fichier (`launchctl disable`, `bootout`, `enable`,
+  `bootstrap`). Détail et vérifications : `docs/startup-lot2-brief.md`, section 3.2. Après une mise à jour, l'app lui demande de quitter pour que
   launchd relance le nouveau binaire.
 - Réseau par processus : `nettop -L 1` relancé à chaque mesure (son mode continu occupe
   plus d'un cœur), seulement fenêtre ouverte.

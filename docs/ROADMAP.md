@@ -137,7 +137,9 @@ de l'action, par la fenêtre standard de macOS. Un helper privilégié permanent
 2. **Démarrage, lecture et actions sans mot de passe** (écrit le 3 décembre 2026,
    brief dans `docs/startup-lot1-brief.md`) : inventaire, noms lisibles, état,
    désactiver et réactiver les agents et les éléments d'ouverture de session, journal.
-3. **Démarrage, daemons** : désactiver et réactiver avec le mot de passe.
+3. **Démarrage, daemons** (écrit le 3 décembre 2026, brief dans
+   `docs/startup-lot2-brief.md`) : désactiver et réactiver les daemons tiers derrière
+   un cadenas (Authorization Services, helper v3), consommation par service.
 4. **Actions sur les processus** : quitter, forcer à quitter, ouvrir le dossier de
    l'exécutable.
 
