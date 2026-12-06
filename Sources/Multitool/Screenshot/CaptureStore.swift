@@ -34,6 +34,13 @@ final class CaptureStore: ObservableObject {
     private var reservedNames: Set<String> = []
     private var saveWork: DispatchWorkItem?
     private var cancellables: Set<AnyCancellable> = []
+    /// Index entries this version can't read (a future `Kind`, say): written back
+    /// as they are, and their folders left alone.
+    private var foreignEntries: [Any] = []
+    private var foreignIDs: Set<UUID> = []
+    /// Set when the whole index was unreadable: pins are lost, so nothing is
+    /// deleted by age or size until the next launch.
+    private var pruneSuspended = false
 
     private nonisolated static let thumbnailName = "thumb.png"
     /// Files of a capture folder that are not the capture itself (edits.json: lot 2).
@@ -182,6 +189,7 @@ final class CaptureStore: ObservableObject {
     /// while the gallery is over its size limit. The newest capture is never
     /// dropped for size: it is the one the window is about to show.
     func prune() {
+        guard !pruneSuspended else { return }
         let s = Settings.shared
         var kept = items
         var removed: Set<UUID> = []
@@ -217,10 +225,25 @@ final class CaptureStore: ObservableObject {
     private func load() {
         var indexed: [CaptureItem] = []
         if let data = try? Data(contentsOf: indexURL) {
-            do {
-                indexed = try JSONDecoder().decode([CaptureItem].self, from: data)
-            } catch {
-                Log.screenshot.error("index unreadable, rebuilt from the folders: \(error.localizedDescription, privacy: .public)")
+            if let entries = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                // Entry by entry: one unreadable entry doesn't cost the others their pins.
+                let decoder = JSONDecoder()
+                for entry in entries {
+                    if let raw = try? JSONSerialization.data(withJSONObject: entry),
+                       let item = try? decoder.decode(CaptureItem.self, from: raw) {
+                        indexed.append(item)
+                    } else {
+                        foreignEntries.append(entry)
+                        if let id = ((entry as? [String: Any])?["id"] as? String).flatMap(UUID.init(uuidString:)) {
+                            foreignIDs.insert(id)
+                        }
+                    }
+                }
+                if !foreignEntries.isEmpty {
+                    Log.screenshot.info("\(self.foreignEntries.count) index entry(ies) not understood, kept as they are")
+                }
+            } else {
+                keepBrokenIndex()
             }
         }
 
@@ -241,13 +264,16 @@ final class CaptureStore: ObservableObject {
                 changed = true
             }
         }
-        for (id, folder) in folders {
+        for (id, folder) in folders where !foreignIDs.contains(id) {
             changed = true
-            if let item = Self.recover(id: id, folder: folder) {
+            switch Self.recover(id: id, folder: folder) {
+            case .recovered(let item):
                 result.append(item)
-            } else {
-                // No capture file in it: what an interrupted write leaves behind.
+            case .noCaptureFile:
+                // What an interrupted write leaves behind.
                 try? fm.removeItem(at: folder)
+            case .unreadable(let name):
+                Log.screenshot.error("capture folder \(id.uuidString, privacy: .public) left aside: \(name, privacy: .public) is not a readable image")
             }
         }
         result.sort { $0.createdAt > $1.createdAt }
@@ -258,16 +284,41 @@ final class CaptureStore: ObservableObject {
         }
     }
 
-    /// Rebuilds the entry of a folder the index doesn't know.
-    private static func recover(id: UUID, folder: URL) -> CaptureItem? {
+    /// An unreadable index is copied to index.json.bak before the rebuild.
+    private func keepBrokenIndex() {
+        pruneSuspended = true
+        let backup = directory.appendingPathComponent("index.json.bak")
         let fm = FileManager.default
-        guard let name = (try? fm.contentsOfDirectory(atPath: folder.path))?
-                .first(where: { !sideFiles.contains($0) && !$0.hasPrefix(".") }) else { return nil }
+        try? fm.removeItem(at: backup)
+        do {
+            try fm.copyItem(at: indexURL, to: backup)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+        } catch {
+            Log.screenshot.error("index backup failed: \(error.localizedDescription, privacy: .public)")
+        }
+        Log.screenshot.error("index unreadable: copied to index.json.bak, rebuilt from the folders, no pruning until next launch")
+    }
+
+    private enum Recovery {
+        case recovered(CaptureItem)
+        case noCaptureFile
+        case unreadable(String)
+    }
+
+    /// Rebuilds the entry of a folder the index doesn't know. The capture file
+    /// is the first PNG by name, else the first other file by name.
+    private static func recover(id: UUID, folder: URL) -> Recovery {
+        let fm = FileManager.default
+        let candidates = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { !sideFiles.contains($0) && !$0.hasPrefix(".") }
+            .sorted()
+        guard let name = candidates.first(where: { $0.lowercased().hasSuffix(".png") }) ?? candidates.first
+        else { return .noCaptureFile }
         let url = folder.appendingPathComponent(name)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return .unreadable(name) }
         let dpi = properties[kCGImagePropertyDPIWidth] as? Double ?? 72
         let attributes = try? fm.attributesOfItem(atPath: url.path)
         let date = attributes?[.creationDate] as? Date ?? attributes?[.modificationDate] as? Date ?? Date()
@@ -275,9 +326,9 @@ final class CaptureStore: ObservableObject {
         if !fm.fileExists(atPath: thumbnail.path), let png = fm.contents(atPath: url.path) {
             try? writeThumbnail(from: png, to: thumbnail)
         }
-        return CaptureItem(id: id, kind: .image, createdAt: date, fileName: name,
-                           pixelWidth: width, pixelHeight: height, scale: max(1, dpi / 72),
-                           byteSize: folderSize(folder), pinned: false)
+        return .recovered(CaptureItem(id: id, kind: .image, createdAt: date, fileName: name,
+                                      pixelWidth: width, pixelHeight: height, scale: max(1, dpi / 72),
+                                      byteSize: folderSize(folder), pinned: false))
     }
 
     private func scheduleSave() {
@@ -291,7 +342,10 @@ final class CaptureStore: ObservableObject {
         saveWork?.cancel()
         saveWork = nil
         do {
-            let data = try JSONEncoder().encode(items)
+            var data = try JSONEncoder().encode(items)
+            if !foreignEntries.isEmpty, let known = try JSONSerialization.jsonObject(with: data) as? [Any] {
+                data = try JSONSerialization.data(withJSONObject: known + foreignEntries)
+            }
             try data.write(to: indexURL, options: [.atomic])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: indexURL.path)
         } catch {

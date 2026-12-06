@@ -6,7 +6,7 @@ enum SettingsPane: String, Hashable, CaseIterable {
     case general, permissions, updates, about
     case chatter, keyRemap
     case windowMover, regionShare
-    case clipboard
+    case clipboard, screenshot
     case monitor
     case menuBar
 }
@@ -62,6 +62,8 @@ enum SettingsCatalog {
         SettingsCategoryGroup(title: "Productivité", categories: [
             SettingsCategory(pane: .clipboard, title: "Presse-papiers", symbol: "doc.on.clipboard",
                              summary: "Historique de ce que vous copiez, à recoller au clavier."),
+            SettingsCategory(pane: .screenshot, title: "Captures d'écran", symbol: "camera.viewfinder",
+                             summary: "Captures plein écran ou de zone au raccourci, à retrouver dans une galerie par date."),
         ]),
     ]
 
@@ -231,6 +233,7 @@ struct SettingsRootView: View {
         case .windowMover: WindowMoverPane()
         case .regionShare: RegionSharePane()
         case .clipboard: ClipboardPane()
+        case .screenshot: ScreenshotPane()
         case .monitor: MonitorPane()
         case .menuBar: MenuBarPane()
         }
@@ -257,6 +260,7 @@ struct ModuleHeaderToggle: View {
         case .chatter: return $settings.enabled
         case .windowMover: return $settings.windowMoverEnabled
         case .clipboard: return $settings.clipboardEnabled
+        case .screenshot: return $settings.screenshotEnabled
         case .monitor: return $settings.monitorEnabled
         case .menuBar: return $settings.menuBarEnabled
         default: return nil

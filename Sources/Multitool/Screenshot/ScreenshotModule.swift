@@ -11,6 +11,8 @@ final class ScreenshotModule {
     private var enabled: Bool?
     /// One capture at a time, from the shortcut press to the image in the store.
     private var busy = false
+    /// Counts switch-offs: a capture that sees it change mid-way doesn't reopen the window.
+    private var switchOffs = 0
     /// Its own selector: Region Share keeps its own state and minimum size.
     private let selector = RegionSelector()
 
@@ -50,6 +52,7 @@ final class ScreenshotModule {
             center.unregister(HotKeyName.gallery)
             // Only on a switch-off: at launch, `--captures` may have opened the window.
             if wasEnabled == true {
+                switchOffs += 1
                 // hide() doesn't call onComplete: release the guard here.
                 selector.hide()
                 busy = false
@@ -106,17 +109,21 @@ final class ScreenshotModule {
 
     private func finish(screen: NSScreen, region: CGRect?, excluding: [CGWindowID], reopen: Bool) async {
         defer { busy = false }
+        let generation = switchOffs
+        // Switched off during the capture or the encoding: the capture is kept,
+        // the window stays closed.
+        var stillOn: Bool { switchOffs == generation }
         do {
             let image = try await CaptureEngine.capture(screen: screen, region: region, excluding: excluding)
             guard let item = await CaptureStore.shared.add(image: image, scale: Double(screen.backingScaleFactor)) else {
-                if reopen { CaptureWindowController.shared.show() }
+                if reopen && stillOn { CaptureWindowController.shared.show() }
                 return
             }
             Log.screenshot.info("capture \(item.pixelWidth)×\(item.pixelHeight) added")
-            CaptureWindowController.shared.show(selecting: item.id)
+            if stillOn { CaptureWindowController.shared.show(selecting: item.id) }
         } catch {
             Log.screenshot.error("capture failed: \(String(describing: error), privacy: .public)")
-            if reopen { CaptureWindowController.shared.show() }
+            if reopen && stillOn { CaptureWindowController.shared.show() }
         }
     }
 }

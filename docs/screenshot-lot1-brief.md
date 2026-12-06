@@ -222,7 +222,7 @@ enum SystemShortcuts {
 - Une capture à la fois : la garde couvre toute la capture, de la pression du raccourci
   à l'ajout au magasin.
 - Déroulé d'une capture : cacher la fenêtre si elle est visible, capturer en excluant
-  son numéro de fenêtre et celui du sélecteur, ajouter au `CaptureStore`, rouvrir la
+  son numéro de fenêtre (le sélecteur est déjà retiré de l'écran, voir 3.2), ajouter au `CaptureStore`, rouvrir la
   fenêtre sur la nouvelle capture. Une zone annulée par Échap rouvre la fenêtre si
   elle était visible, sans rien ajouter.
 - Série : le raccourci marche fenêtre ouverte, sans la fermer à la main.

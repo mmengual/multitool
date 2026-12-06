@@ -17,7 +17,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Partage de zone | en place | Diffuse une zone de l'écran dans une fenêtre invisible que Teams, Zoom ou Meet peuvent partager. |
 | Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
-| Captures d'écran | prévu | Captures et retouche, dans l'esprit de Shottr. |
+| Captures d'écran | en cours | Captures plein écran et de zone, galerie par date. Module désactivé par défaut. Annotations et animés suivent dans les lots suivants. |
 
 Le détail des modules prévus et l'ordre de réalisation sont dans
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -29,6 +29,12 @@ Le détail des modules prévus et l'ordre de réalisation sont dans
 - **Presse-papiers** : ⇧⌘V ouvre l'historique par-dessus l'app en cours. ↩ colle,
   ⌥↩ colle en texte brut, ⌘1 à ⌘9 collent l'un des 9 premiers éléments, ⌘P épingle,
   ⌘⌫ supprime, esc ferme. Le raccourci se change dans les réglages.
+- **Captures d'écran** : ⇧⌘3 capture l'écran, ⇧⌘4 une zone, ⇧⌘2 ouvre la galerie. Chaque
+  capture ouvre la fenêtre, où ⌘C copie et ferme, esc ferme, ⌘S enregistre un fichier,
+  ⌘P épingle, ⌘⌫ supprime. Le module est désactivé par défaut, car macOS tient
+  ces raccourcis tant qu'ils ne sont pas libérés dans Réglages Système. Multitool
+  prévient dans sa page de réglages et n'écrit pas dans les raccourcis de macOS.
+  Demande l'autorisation **Enregistrement de l'écran**.
 
 ## Construire et installer
 
@@ -54,8 +60,10 @@ Options de développement, à passer au binaire
 (`Multitool.app/Contents/MacOS/Multitool`) :
 
 - `--settings <page>` ouvre les réglages sur une page (`general`, `permissions`,
-  `updates`, `about`, `chatter`, `keyRemap`, `windowMover`, `regionShare`, `clipboard`) ;
+  `updates`, `about`, `chatter`, `keyRemap`, `windowMover`, `regionShare`, `clipboard`, `screenshot`) ;
 - `--clipboard` ouvre l'historique du presse-papiers ;
+- `--captures` ouvre la fenêtre des captures, même module désactivé ;
+- `--capture-full` prend une capture plein écran au lancement, puis ouvre la fenêtre dessus ;
 - `--popover` ouvre le popover de la barre des menus ;
 - `--monitor` ouvre le moniteur ;
 - `--monitor-startup` ouvre le moniteur sur l'onglet Démarrage ;
@@ -130,6 +138,7 @@ Sources/Multitool/
   Core/            réglages, raccourcis globaux, autorisations, ouverture de session
   UI/              Orbe, fenêtre de réglages, popover, une page par module (Panes/)
   Clipboard/       surveillance, stockage, panneau d'historique
+  Screenshot/      capture ScreenCaptureKit, stockage, fenêtre des captures
   Updates/         Sparkle, accès au dépôt GitHub
   ChatterBlocker/  event tap clavier, statistiques, détection des jeux
   KeyRemap/        inversion ⌘ / ⌥ par le réglage macOS de chaque clavier
@@ -147,6 +156,8 @@ Sources/MultitoolHelper/  service privilégié (daemon launchd) : lecture, coupe
   ceux de `com.mmengual.stopchattering` sont repris.
 - Historique du presse-papiers : `~/Library/Application Support/Multitool/Clipboard/`,
   lisible par le seul compte de l'utilisateur.
+- Captures d'écran : `~/Library/Application Support/Multitool/Captures/`, un dossier par capture
+  et un index. Elles restent sur le disque quand le module est coupé.
 - Les événements clavier que Multitool envoie lui-même (le ⌘V du presse-papiers)
   portent une marque que les autres modules laissent passer (`SyntheticEvents`).
 - Inversion ⌘ / ⌥ : Multitool écrit le réglage que macOS range sous

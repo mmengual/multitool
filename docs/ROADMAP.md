@@ -11,7 +11,7 @@ risqué, et chaque section se complète au fur et à mesure.
 | 1 | Clipboard | fait (v1) | APIs publiques et stables, aucune nouvelle permission, périmètre clair. |
 | 2 | Processus & ressources | en cours | Diagnostic du poste et éléments de démarrage. Lecture seule d'abord, actions ensuite. Quelques données demandent des droits admin. |
 | 3 | Menu Bar | en cours | Pas d'API publique pour gérer les icônes des autres apps : le module règle les interrupteurs par app de macOS 27, par un outil signé Developer ID. À revérifier à chaque version de macOS. |
-| 4 | Screenshot | à faire | Le plus gros chantier, et le plus personnel. Réutilise la sélection de zone et ScreenCaptureKit déjà présents. |
+| 4 | Screenshot | en cours | Le plus gros chantier, et le plus personnel. Réutilise la sélection de zone et ScreenCaptureKit déjà présents. |
 
 ---
 
@@ -245,12 +245,32 @@ Questions ouvertes :
 
 ## 4. Screenshot (dans l'esprit de Shottr)
 
-**Besoin** : à compléter, plans à détailler.
+**Besoin** : capturer une image ou un animé au raccourci, tout retrouver dans une
+galerie par date, annoter, copier d'un ⌘C.
 
 Ce que le code existant apporte déjà :
 - `RegionSelector` : sélection d'une zone de l'écran à la souris.
 - ScreenCaptureKit et la permission Enregistrement de l'écran, utilisés par
   Region Share.
 
-Plans :
-- _à compléter_
+Décisions du 6 décembre 2026 :
+- Screenshot est un module de Multitool, pas une app à part.
+- Une fenêtre unique réunit l'historique et l'éditeur, et s'ouvre à chaque capture.
+- Tout reste dans la galerie, le fichier n'est écrit qu'à la demande.
+- L'animé est enregistré en vidéo, puis exporté en GIF ou en MP4.
+- macOS 14 au minimum.
+- Multitool n'écrit pas dans les raccourcis de macOS, il prévient quand macOS garde
+  un raccourci.
+
+Découpage en 4 lots :
+1. Capture d'image, stockage, fenêtre : écrit, à essayer à l'écran.
+2. Annotations : rectangle, flèche, ellipse, texte.
+3. Enregistrement animé, lecture, export.
+4. Montage : coupes, images par seconde, vitesse.
+
+Cadrage détaillé du lot 1 : [docs/screenshot-lot1-brief.md](screenshot-lot1-brief.md).
+
+Questions ouvertes :
+- Qualité du GIF produit par l'encodeur de macOS, à juger sur un vrai enregistrement.
+- Cohabitation avec Shottr tant qu'il tient ⇧⌘3 et ⇧⌘4.
+- Hors première version : capture de fenêtre, floutage, recadrage.

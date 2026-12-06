@@ -8,6 +8,7 @@ struct PopoverView: View {
     @ObservedObject private var chatter = ChatterDetector.shared
     @ObservedObject private var share = RegionShareController.shared
     @ObservedObject private var store = ClipboardStore.shared
+    @ObservedObject private var captures = CaptureStore.shared
     @ObservedObject private var keyboards = KeyboardSwap.shared
     @ObservedObject private var monitor = ResourceMonitor.shared
     let openSettings: (SettingsPane?) -> Void
@@ -23,6 +24,14 @@ struct PopoverView: View {
                             .buttonStyle(OrbeButtonStyle(variante: .contour, compact: true))
                     }
                     OrbeSwitch(isOn: $settings.clipboardEnabled)
+                }
+                OrbeFilet(inset: 0)
+                row(.screenshot, status: screenshotStatus) {
+                    if settings.screenshotEnabled {
+                        Button("Ouvrir") { ScreenshotModule.shared.openGallery() }
+                            .buttonStyle(OrbeButtonStyle(variante: .contour, compact: true))
+                    }
+                    OrbeSwitch(isOn: $settings.screenshotEnabled)
                 }
                 OrbeFilet(inset: 0)
                 row(.monitor, status: settings.monitorEnabled ? monitor.summary : "Surveillance coupée") {
@@ -124,6 +133,12 @@ struct PopoverView: View {
         guard settings.clipboardEnabled else { return "Désactivé" }
         let shortcut = settings.clipboardHotKey.map { " · \($0.displayString)" } ?? ""
         return compte(store.items.count, "élément") + shortcut
+    }
+
+    private var screenshotStatus: String {
+        guard settings.screenshotEnabled else { return "Désactivé" }
+        let shortcut = settings.screenshotRegionHotKey.map { " · \($0.displayString)" } ?? ""
+        return compte(captures.items.count, "capture") + shortcut
     }
 
     private var chatterStatus: String {
