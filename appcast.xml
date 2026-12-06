@@ -3,6 +3,15 @@
   <channel>
     <title>Multitool</title>
     <item>
+      <title>Multitool 0.10.0</title>
+      <pubDate>Sun, 06 Dec 2026 19:53:49 GMT</pubDate>
+      <sparkle:version>43</sparkle:version>
+      <sparkle:shortVersionString>0.10.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Captures d&#x27;écran : enregistrement animé d&#x27;une zone (⇧⌘5 par défaut), avec un cadre rouge autour de la zone. Arrêt par le même raccourci ou par l&#x27;icône de la barre des menus. L&#x27;animé rejoint la galerie, se lit en boucle dans la fenêtre, et ⌘S l&#x27;exporte en MP4 ou en GIF avec le poids annoncé avant l&#x27;export.</li></ul>]]></description>
+      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/842332455" type="application/octet-stream" sparkle:edSignature="906yF08mya4dfDNusM8kkGy4qTvfOarlb+9GEGMTvG+O4Rd2DT1eG89uHKmvaxuhXdqtTGVsC0wShBym1uyyAw==" length="3611015"/>
+    </item>
+    <item>
       <title>Multitool 0.9.0</title>
       <pubDate>Sun, 06 Dec 2026 18:07:12 GMT</pubDate>
       <sparkle:version>37</sparkle:version>
@@ -82,15 +91,6 @@
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul><li>Corrige le plantage du moniteur, au redimensionnement de la fenêtre ou spontané.</li><li>Après une mise à jour, le service de lecture se relance seul : le moniteur ne reste plus en lecture limitée.</li></ul>]]></description>
       <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/758377746" type="application/octet-stream" sparkle:edSignature="are1SXluiXM/MS3BsXSJfBIv1exxpwXI/0CYWDxick0WjvVjvI+AIl8zVlxroF7VX/aM436/oIyaw0xZ0jYUAg==" length="2709665"/>
-    </item>
-    <item>
-      <title>Multitool 0.3.0</title>
-      <pubDate>Sun, 15 Nov 2026 22:04:35 GMT</pubDate>
-      <sparkle:version>9</sparkle:version>
-      <sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Nouveau : moniteur Processus et ressources. État du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées en clair, exécutables d&#x27;origine douteuse. L&#x27;icône de la barre des menus passe en orange en cas d&#x27;anomalie.</li><li>Lecture complète des processus système par un service en lecture seule, à autoriser une fois : moniteur → Activer la lecture complète, puis Réglages Système → Général → Ouverture et extensions.</li></ul>]]></description>
-      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/752495092" type="application/octet-stream" sparkle:edSignature="vvmtTQ7BJMnrk/XbJF8XzhRKfy77y/ohZ5tTDThwHQzk2TIxK61qnt/83OKl375j1qv8e5KVjpH/VMeKA+VDBw==" length="2702094"/>
     </item>
   </channel>
 </rss>
