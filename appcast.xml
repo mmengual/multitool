@@ -3,6 +3,15 @@
   <channel>
     <title>Multitool</title>
     <item>
+      <title>Multitool 0.9.0</title>
+      <pubDate>Sun, 06 Dec 2026 18:07:12 GMT</pubDate>
+      <sparkle:version>37</sparkle:version>
+      <sparkle:shortVersionString>0.9.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Captures d&#x27;écran : annotations sur une capture (rectangle, ellipse, flèche, texte), 6 couleurs, 3 épaisseurs, déplacement et redimensionnement des formes, ⌘Z et ⇧⌘Z. ⌘C copie l&#x27;image annotée et ferme. L&#x27;original est gardé et les annotations restent modifiables.</li></ul>]]></description>
+      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/841997420" type="application/octet-stream" sparkle:edSignature="j9ZeMZtwA3U+fUOHxf5+KFkXMRM1NJwFd34WAS8zlYU1yoweU+/tcmAvAuXukoynyEjTxy4Hpdc5Y2KKHflRCQ==" length="3458916"/>
+    </item>
+    <item>
       <title>Multitool 0.8.0</title>
       <pubDate>Sun, 06 Dec 2026 17:33:42 GMT</pubDate>
       <sparkle:version>33</sparkle:version>
@@ -82,15 +91,6 @@
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul><li>Nouveau : moniteur Processus et ressources. État du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées en clair, exécutables d&#x27;origine douteuse. L&#x27;icône de la barre des menus passe en orange en cas d&#x27;anomalie.</li><li>Lecture complète des processus système par un service en lecture seule, à autoriser une fois : moniteur → Activer la lecture complète, puis Réglages Système → Général → Ouverture et extensions.</li></ul>]]></description>
       <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/752495092" type="application/octet-stream" sparkle:edSignature="vvmtTQ7BJMnrk/XbJF8XzhRKfy77y/ohZ5tTDThwHQzk2TIxK61qnt/83OKl375j1qv8e5KVjpH/VMeKA+VDBw==" length="2702094"/>
-    </item>
-    <item>
-      <title>Multitool 0.2.2</title>
-      <pubDate>Sun, 15 Nov 2026 21:07:08 GMT</pubDate>
-      <sparkle:version>7</sparkle:version>
-      <sparkle:shortVersionString>0.2.2</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Inversion ⌘ / ⌥ refaite : un interrupteur par clavier branché, qui pilote le réglage Touches de modification de macOS. L&#x27;inversion marche aussi dans les champs de mot de passe et sans Multitool.</li><li>Après la mise à jour, rallumer l&#x27;inversion pour son clavier dans Réglages → Inversion ⌘ / ⌥ : l&#x27;ancien mode automatique Logitech disparaît.</li></ul>]]></description>
-      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/752353312" type="application/octet-stream" sparkle:edSignature="Q0sPgkfawA2PuTj0m4bxlHMPKUnPGllSyeL/spDZwjIjCGURXEWt0PQDjLu8CekMqhUEH39XVM1T2r3SqVa0Bw==" length="2457300"/>
     </item>
   </channel>
 </rss>
