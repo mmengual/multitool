@@ -13,9 +13,20 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var keyMonitor: Any?
 
+    /// Lets the quit validate a text without creating the window and its model.
+    private static var created = false
+
     private override init() {
         super.init()
+        Self.created = true
         model.onClose = { [weak self] in self?.close() }
+    }
+
+    /// On quit, before the index is saved: the text being typed is kept, and
+    /// the pending renders are written.
+    static func prepareForQuit() {
+        if created { shared.model.editor.commitText() }
+        if CaptureStore.isLoaded { CaptureStore.shared.writePendingRenders() }
     }
 
     /// nil keeps the selection, or picks the newest.
@@ -34,6 +45,7 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
     /// leave and come back at each capture of a series. The annotation history stays.
     func hide() {
         model.editor.commitText()
+        model.editor.abandonGestures()
         window?.orderOut(nil)
     }
 

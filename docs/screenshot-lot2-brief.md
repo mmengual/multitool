@@ -313,5 +313,7 @@ Elles l'emportent sur les sections 3.1 à 3.6 quand elles les contredisent.
 - La fenêtre voit qu'une capture a été rendue de nouveau parce que son `byteSize` change.
   Si 2 rendus successifs pèsent exactement le même nombre d'octets, la vignette en cache
   reste l'ancienne jusqu'au rendu suivant.
-- Un arrêt de l'app pendant les 0,3 s d'attente laisse `thumb.png` sans la dernière
-  retouche. Le prochain `exportURL` (copie, glisser, export) refait le rendu et la vignette.
+- Quitter l'app écrit le rendu en attente, et « Revenir à l'original » refait la vignette
+  tout de suite. Seul un arrêt brutal (plantage, `kill -9`) pendant les 0,3 s d'attente
+  laisse `thumb.png` sans la dernière retouche. Le prochain `exportURL` (copie, glisser,
+  export) refait alors le rendu et la vignette.

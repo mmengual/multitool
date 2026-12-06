@@ -129,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ClipboardModule.shared.stop()
+        // Before the module saves the index: a text being typed and the pending renders are written.
+        CaptureWindowController.prepareForQuit()
         ScreenshotModule.shared.stop()
     }
 

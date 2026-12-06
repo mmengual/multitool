@@ -91,6 +91,9 @@ final class AnnotationEditor: ObservableObject {
     @Published private var redoStack: [CaptureEdits] = []
 
     private(set) var item: CaptureItem?
+    /// Changes when a drag in progress must be dropped: another capture, an
+    /// undo or redo, the window hidden or closed.
+    private(set) var gestureEpoch = 0
     private(set) var draftText = ""
     private var draftIsNew = false
     private var edits = CaptureEdits() {
@@ -127,6 +130,7 @@ final class AnnotationEditor: ObservableObject {
             return
         }
         commitText()
+        abandonGestures()
         self.item = item
         undoStack = []
         redoStack = []
@@ -139,10 +143,17 @@ final class AnnotationEditor: ObservableObject {
         load(nil)
     }
 
+    /// The drag in progress, if any, ends without writing anything.
+    func abandonGestures() {
+        gestureEpoch += 1
+        objectWillChange.send()
+    }
+
     // MARK: History
 
     func undo() {
         commitText()
+        abandonGestures()
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(edits)
         restore(previous)
@@ -150,6 +161,7 @@ final class AnnotationEditor: ObservableObject {
 
     func redo() {
         commitText()
+        abandonGestures()
         guard let next = redoStack.popLast() else { return }
         undoStack.append(edits)
         restore(next)
@@ -323,6 +335,8 @@ final class AnnotationCanvasView: NSView, NSDraggingSource, NSTextViewDelegate, 
     private var image: NSImage?
     private var imageIsFinal = false
     private var gesture: Gesture?
+    /// The editor's epoch when the gesture began: a newer one drops the gesture.
+    private var gestureEpoch = 0
     private var textView: NSTextView?
     private var textUndo = UndoManager()
     /// The click that took the focus from the text field, which validated it.
@@ -345,6 +359,7 @@ final class AnnotationCanvasView: NSView, NSDraggingSource, NSTextViewDelegate, 
     }
 
     func update(image: NSImage?, isFinal: Bool) {
+        dropAbandonedGesture()
         if self.image !== image || imageIsFinal != isFinal {
             self.image = image
             imageIsFinal = isFinal
@@ -574,6 +589,7 @@ final class AnnotationCanvasView: NSView, NSDraggingSource, NSTextViewDelegate, 
         if validates && editor.tool == .text { return }
         window?.makeFirstResponder(self)
         guard editor.item != nil else { return }
+        gestureEpoch = editor.gestureEpoch
         // The thumbnail standing in carries the shapes: no editing until the image is there.
         guard imageIsFinal else {
             gesture = .fileDrag(event)
@@ -613,7 +629,17 @@ final class AnnotationCanvasView: NSView, NSDraggingSource, NSTextViewDelegate, 
         needsDisplay = true
     }
 
+    /// Clears a gesture the editor abandoned. true when there was one.
+    @discardableResult
+    private func dropAbandonedGesture() -> Bool {
+        guard gesture != nil, gestureEpoch != editor.gestureEpoch else { return false }
+        gesture = nil
+        needsDisplay = true
+        return true
+    }
+
     override func mouseDragged(with event: NSEvent) {
+        if dropAbandonedGesture() { return }
         let point = convert(event.locationInWindow, from: nil)
         switch gesture {
         case .fileDrag(let down):
@@ -636,6 +662,8 @@ final class AnnotationCanvasView: NSView, NSDraggingSource, NSTextViewDelegate, 
     }
 
     override func mouseUp(with event: NSEvent) {
+        // Abandoned on the way (another capture, an undo): nothing is applied.
+        if dropAbandonedGesture() { return }
         let finished = gesture
         gesture = nil
         switch finished {

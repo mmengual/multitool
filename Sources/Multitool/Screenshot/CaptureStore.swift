@@ -48,11 +48,13 @@ final class CaptureStore: ObservableObject {
 
     private nonisolated static let thumbnailName = "thumb.png"
     private nonisolated static let editsName = "edits.json"
+    /// An edits.json that could not be read, kept aside before the next edit overwrites it.
+    private nonisolated static let editsBackupName = "edits.json.bak"
     /// Holds the flattened file under the capture's name: a subfolder, so it is
     /// never taken for the original.
     private nonisolated static let renderedName = "rendered"
     /// Entries of a capture folder that are not the capture itself.
-    private nonisolated static let sideFiles: Set<String> = [thumbnailName, editsName, renderedName]
+    private nonisolated static let sideFiles: Set<String> = [thumbnailName, editsName, editsBackupName, renderedName]
     private nonisolated static let thumbnailMaxPixels = 320
 
     private init() {
@@ -408,37 +410,91 @@ extension CaptureStore {
         renderedFolderURL(item.id).appendingPathComponent(item.fileName)
     }
 
+    private enum StoredEdits {
+        case none
+        case readable(CaptureEdits)
+        /// Broken JSON or an unknown overall structure: unknown shapes alone don't count.
+        case unreadable
+    }
+
+    private func storedEdits(_ id: UUID) -> StoredEdits {
+        let url = editsURL(id)
+        guard FileManager.default.fileExists(atPath: url.path) else { return .none }
+        guard let data = try? Data(contentsOf: url),
+              let edits = try? JSONDecoder().decode(CaptureEdits.self, from: data) else { return .unreadable }
+        return .readable(edits)
+    }
+
     /// Empty when no edits.json, or when it can't be read.
     func edits(for item: CaptureItem) -> CaptureEdits {
-        guard let data = try? Data(contentsOf: editsURL(item.id)) else { return CaptureEdits() }
-        do {
-            return try JSONDecoder().decode(CaptureEdits.self, from: data)
-        } catch {
-            Log.screenshot.error("edits unreadable: \(error.localizedDescription, privacy: .public)")
+        switch storedEdits(item.id) {
+        case .readable(let edits):
+            return edits
+        case .unreadable:
+            Log.screenshot.error("edits.json of \(item.id.uuidString, privacy: .public) unreadable: shown without annotations")
+            return CaptureEdits()
+        case .none:
             return CaptureEdits()
         }
     }
 
     /// Writes edits.json now, then flattens and refreshes the thumbnail off the main thread.
-    /// Empty edits remove edits.json and rendered/: the capture is its original again.
+    /// Empty edits remove edits.json and rendered/, and the thumbnail is made
+    /// again from the original at once: the capture is its original again.
+    /// An unreadable edits.json is copied to edits.json.bak before it is overwritten.
     func setEdits(_ edits: CaptureEdits, for item: CaptureItem) {
         guard let current = items.first(where: { $0.id == item.id }) else { return }
         let fm = FileManager.default
         guard fm.fileExists(atPath: folderURL(item.id).path) else { return }
+        if case .unreadable = storedEdits(item.id), !backUpEdits(item.id) { return }
         if edits.isEmpty {
+            cancelRender(item.id)
             try? fm.removeItem(at: editsURL(item.id))
             try? fm.removeItem(at: renderedFolderURL(item.id))
-        } else {
             do {
-                let url = editsURL(item.id)
-                try JSONEncoder().encode(edits).write(to: url, options: .atomic)
-                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                guard let original = fm.contents(atPath: fileURL(for: current).path)
+                else { throw CaptureError.failed("original unreadable") }
+                _ = storeRender(item.id, (nil, try Self.thumbnailPNG(from: original)))
             } catch {
-                Log.screenshot.error("edits save failed: \(error.localizedDescription, privacy: .public)")
-                return
+                Log.screenshot.error("thumbnail refresh failed: \(error.localizedDescription, privacy: .public)")
             }
+            return
+        }
+        do {
+            let url = editsURL(item.id)
+            try JSONEncoder().encode(edits).write(to: url, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            Log.screenshot.error("edits save failed: \(error.localizedDescription, privacy: .public)")
+            return
         }
         scheduleRender(current, edits: edits)
+    }
+
+    /// Keeps the unreadable edits.json aside, replacing an older copy.
+    /// false: the copy failed, and nothing is overwritten.
+    private func backUpEdits(_ id: UUID) -> Bool {
+        let fm = FileManager.default
+        let backup = folderURL(id).appendingPathComponent(Self.editsBackupName)
+        do {
+            if fm.fileExists(atPath: backup.path) { try fm.removeItem(at: backup) }
+            try fm.copyItem(at: editsURL(id), to: backup)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+            Log.screenshot.info("unreadable edits.json of \(id.uuidString, privacy: .public) kept as edits.json.bak")
+            return true
+        } catch {
+            Log.screenshot.error("edits backup failed, edits not saved: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// On quit: the renders still waiting are written now. Should one fail,
+    /// edits.json is already on disk and the next `exportURL` renders again.
+    func writePendingRenders() {
+        for id in Array(renders.keys) {
+            cancelRender(id)
+            if let item = items.first(where: { $0.id == id }) { _ = exportURL(for: item) }
+        }
     }
 
     /// Waits for the pending flatten of this capture, if any, without its delay.
@@ -456,16 +512,27 @@ extension CaptureStore {
     /// rendered here when needed, and the original is the fallback.
     func exportURL(for item: CaptureItem) -> URL {
         let original = fileURL(for: item)
-        let editsFile = editsURL(item.id)
-        guard FileManager.default.fileExists(atPath: editsFile.path) else { return original }
+        let edits: CaptureEdits
+        switch storedEdits(item.id) {
+        case .none:
+            return original
+        case .unreadable:
+            // Neither a render nor a thumbnail: the original as it is.
+            Log.screenshot.error("edits.json of \(item.id.uuidString, privacy: .public) unreadable: original handed out")
+            return original
+        case .readable(let readable):
+            guard !readable.isEmpty else { return original }
+            edits = readable
+        }
         let rendered = renderedURL(for: item)
-        if let renderedDate = Self.modificationDate(rendered), let editsDate = Self.modificationDate(editsFile),
-           renderedDate >= editsDate {
+        if let renderedDate = Self.modificationDate(rendered),
+           let editsDate = Self.modificationDate(editsURL(item.id)), renderedDate >= editsDate {
             return rendered
         }
         do {
-            let files = try Self.render(original: original, scale: item.scale, edits: edits(for: item))
-            guard storeRender(item.id, files) else { return original }
+            let files = try Self.render(original: original, scale: item.scale, edits: edits)
+            guard files.png != nil, storeRender(item.id, files),
+                  FileManager.default.fileExists(atPath: rendered.path) else { return original }
             return rendered
         } catch {
             Log.screenshot.error("flatten failed, original handed out: \(error.localizedDescription, privacy: .public)")
