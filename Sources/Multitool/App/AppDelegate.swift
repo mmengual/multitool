@@ -93,7 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if args.contains("--annotate-demo") { CaptureWindowController.shared.showAnnotationDemo() }
         // `--record-demo <folder> [--record-seconds n]` records the region (100, 100, 640, 400)
         // of the main screen for n seconds (3 by default), over a moving pattern, adds it
-        // to the gallery and opens the window on it. Delete it afterwards.
+        // to the gallery, exports it to <folder> in MP4 and in full width GIF, and opens
+        // the window on it. Delete it afterwards.
         if let i = args.firstIndex(of: "--record-demo") {
             let folder = args.indices.contains(i + 1) ? URL(fileURLWithPath: args[i + 1], isDirectory: true) : nil
             let seconds = args.firstIndex(of: "--record-seconds")
@@ -367,8 +368,64 @@ enum RecordDemo {
             for \(seconds) s asked, still=\(still), thumbnail=\(thumbnail), \
             export folder \(exportFolder?.path ?? "none", privacy: .public)
             """)
-        // The export to `exportFolder` comes here (lot 3, pass B), before the window opens.
+        if let exportFolder { await export(item, movie: file, to: exportFolder) }
         CaptureWindowController.shared.show(selecting: item.id)
+    }
+
+    /// The MP4 copy, then the GIF at the largest width within the pixel budget:
+    /// estimated weight, real weight, peak memory.
+    private static func export(_ item: CaptureItem, movie: URL, to folder: URL) async {
+        let fm = FileManager.default
+        let base = (item.fileName as NSString).deletingPathExtension
+        let mp4 = folder.appendingPathComponent(base + ".mp4")
+        let gif = folder.appendingPathComponent(base + ".gif")
+        let duration = item.duration ?? 0
+        let fraction = AnimationExporter.gifWidthFractions.first {
+            AnimationExporter.gifFitsBudget(pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
+                                            scale: item.scale, duration: duration,
+                                            options: GIFOptions(widthFraction: $0))
+        }
+        let options = GIFOptions(widthFraction: fraction ?? 1)
+        func size(_ url: URL) -> Int64 {
+            (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        }
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try AnimationExporter.copyMovie(movie, to: mp4)
+            guard fraction != nil else {
+                Log.screenshot.info("record demo: exported MP4 \(size(mp4)) bytes, no GIF width within the budget")
+                return
+            }
+            let peakBefore = peakMemory()
+            var start = Date()
+            let estimate = try await AnimationExporter.estimateGIFBytes(movie: movie, scale: item.scale,
+                                                                        options: options)
+            let estimateSeconds = Date().timeIntervalSince(start)
+            start = Date()
+            try await AnimationExporter.writeGIF(movie: movie, scale: item.scale, options: options, to: gif) { _ in }
+            let gifSeconds = Date().timeIntervalSince(start)
+            let actual = size(gif)
+            let pixels = AnimationExporter.gifPixelSize(pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
+                                                        scale: item.scale, options: options)
+            let images = AnimationExporter.gifFrameCount(duration: duration)
+            let gap = actual > 0 ? Double(estimate - actual) / Double(actual) * 100 : 0
+            Log.screenshot.info("""
+                record demo: exported MP4 \(size(mp4)) bytes, GIF at \(Int((options.widthFraction * 100).rounded())) % \
+                of the width, \(Int(pixels.width))×\(Int(pixels.height)) px, \
+                \(images) images expected, estimated \(estimate) bytes in \(estimateSeconds) s, \
+                actual \(actual) bytes in \(gifSeconds) s, gap \(gap) %, \
+                peak memory \(peakBefore) bytes before the GIF, \(peakMemory()) bytes after
+                """)
+        } catch {
+            Log.screenshot.error("record demo: export failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// `ru_maxrss`: the peak resident size of the process, in bytes on macOS.
+    private static func peakMemory() -> Int {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return usage.ru_maxrss
     }
 
     /// A small borderless window over the region: a block of color crossing it.

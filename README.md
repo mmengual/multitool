@@ -17,7 +17,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Partage de zone | en place | Diffuse une zone de l'écran dans une fenêtre invisible que Teams, Zoom ou Meet peuvent partager. |
 | Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
-| Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte). Module désactivé par défaut. Les animés suivent dans les lots suivants. |
+| Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte), enregistrement animé d'une zone, lu en boucle dans la galerie et exporté en MP4 ou en GIF. Module désactivé par défaut. Le montage des animés suit dans le lot suivant. |
 
 Le détail des modules prévus et l'ordre de réalisation sont dans
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -37,7 +37,16 @@ Le détail des modules prévus et l'ordre de réalisation sont dans
   rouvre un texte. ⌫ supprime la forme sélectionnée, ⌘Z et ⇧⌘Z annulent et rétablissent,
   esc désélectionne puis ferme. Dans un texte, ↩ valide, ⇧↩ va à la ligne, esc annule.
   ⌘C, ⌘S et le glisser donnent l'image annotée. L'original n'est jamais modifié :
-  « Revenir à l'original » retire les annotations. Le module est désactivé par défaut, car macOS tient
+  « Revenir à l'original » retire les annotations.
+- **Animés** : ⇧⌘5 enregistre une zone, entourée d'un cadre rouge qui n'apparaît pas dans
+  l'animé. Le même raccourci ou l'icône rouge de la barre des menus, qui affiche le temps
+  écoulé, arrête l'enregistrement, et l'arrêt est automatique à 10 minutes. L'animé entre
+  dans la galerie avec sa durée et y tourne en boucle : Espace met en pause et relance.
+  ⌘C copie le fichier MP4, qui se colle comme pièce jointe dans Teams ou dans le Finder.
+  ⌘S propose MP4 ou GIF avec le poids avant l'export : exact pour le MP4, estimé pour le
+  GIF (12,5 images par seconde, 3 largeurs, 60 secondes au plus). Une largeur qui
+  demanderait trop de mémoire à l'encodeur est grisée. L'export GIF se suit dans
+  la barre d'actions et s'annule. Le module est désactivé par défaut, car macOS tient
   ces raccourcis tant qu'ils ne sont pas libérés dans Réglages Système. Multitool
   prévient dans sa page de réglages et n'écrit pas dans les raccourcis de macOS.
   Demande l'autorisation **Enregistrement de l'écran**.

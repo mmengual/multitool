@@ -63,6 +63,11 @@ struct CaptureWindowView: View {
             Group {
                 if model.items.isEmpty {
                     emptyState
+                } else if let animation = model.selectedAnimation {
+                    animationDetail(animation)
+                        .padding(.horizontal, Orbe.Densite.marge)
+                        .padding(.top, Layout.titleBar)
+                        .padding(.bottom, Orbe.Densite.marge)
                 } else if model.selection.count == 1 {
                     VStack(spacing: Orbe.Space.s4) {
                         AnnotationToolbar(editor: model.editor)
@@ -93,11 +98,27 @@ struct CaptureWindowView: View {
         }
     }
 
+    /// The player, never larger than the animation in points, in its proportions.
+    @ViewBuilder
+    private func animationDetail(_ item: CaptureItem) -> some View {
+        let width = Double(item.pixelWidth) / max(item.scale, 1)
+        let height = Double(item.pixelHeight) / max(item.scale, 1)
+        if let player = model.player, width > 0, height > 0 {
+            AnimationPlayerView(player: player)
+                .aspectRatio(CGSize(width: width, height: height), contentMode: .fit)
+                .frame(maxWidth: width, maxHeight: height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Color.clear
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: Orbe.Space.s4) {
             Text("Aucune capture").orbe(.titre3)
             shortcutLine(settings.screenshotFullScreenHotKey, "capture l'écran entier")
             shortcutLine(settings.screenshotRegionHotKey, "capture une zone")
+            shortcutLine(settings.screenshotRecordHotKey, "enregistre une zone")
         }
     }
 
@@ -120,9 +141,17 @@ struct CaptureWindowView: View {
             }
             .lineLimit(1)
             Spacer(minLength: Orbe.Space.s4)
+            if let progress = model.exportProgress {
+                Text("Export GIF… \(Int((progress * 100).rounded(.down))) %").orbe(.donnee, Orbe.texte2)
+                    .lineLimit(1)
+                    .fixedSize()
+                Button("Annuler") { model.cancelExport() }
+                    .buttonStyle(.orbeDiscret)
+            }
             Group {
                 Button { model.saveSelection() } label: { action("Enregistrer", "⌘S") }
                     .buttonStyle(.orbe)
+                    .disabled(model.exportProgress != nil)
                 Button { model.togglePinSelection() } label: { action(allPinned ? "Désépingler" : "Épingler", "⌘P") }
                     .buttonStyle(.orbe)
                 Button { model.deleteSelection() } label: { action("Supprimer", "⌘⌫") }
@@ -143,8 +172,13 @@ struct CaptureWindowView: View {
         }
     }
 
-    /// 1 capture: pixels and weight, the date below. Several: their number and total weight.
+    /// 1 capture: pixels, duration of an animation, and weight, the date below.
+    /// Several: their number and total weight.
     private func info(_ chosen: [CaptureItem]) -> String {
+        if chosen.count == 1, let item = chosen.first, item.kind == .animation {
+            let duration = item.duration.map { " · " + animationDurationText($0) } ?? ""
+            return "\(item.pixelWidth) × \(item.pixelHeight) px\(duration) · \(Self.weight(item.byteSize))"
+        }
         if chosen.count == 1, let item = chosen.first {
             return "\(item.pixelWidth) × \(item.pixelHeight) px · \(Self.weight(item.byteSize))"
         }
@@ -350,6 +384,7 @@ private final class CaptureCell: NSCollectionViewItem {
         content.caption = "\(item.pixelWidth) × \(item.pixelHeight) · "
             + item.createdAt.formatted(date: .omitted, time: .shortened)
         content.pinned = item.pinned
+        content.duration = item.kind == .animation ? item.duration.map(animationDurationText) ?? "" : nil
         content.selected = isSelected
         render()
     }
@@ -363,6 +398,8 @@ private struct CaptureCellView: View {
     var thumbnail: NSImage?
     var caption = ""
     var pinned = false
+    /// Animations only: "0:12", empty while unknown.
+    var duration: String?
     var selected = false
 
     var body: some View {
@@ -381,6 +418,9 @@ private struct CaptureCellView: View {
                             in: RoundedRectangle(cornerRadius: Orbe.Rayon.s))
                 .overlay(RoundedRectangle(cornerRadius: Orbe.Rayon.s)
                     .strokeBorder(selected ? Orbe.accent : Orbe.filet, lineWidth: selected ? 2 : 1))
+                .overlay(alignment: .bottomLeading) {
+                    if let duration { durationBadge(duration) }
+                }
 
                 if pinned {
                     Image(systemName: "pin.fill")
@@ -397,6 +437,19 @@ private struct CaptureCellView: View {
                 .lineLimit(1)
                 .frame(height: Layout.caption - Orbe.Space.s2)
         }
+    }
+
+    /// The mark of an animation: play symbol and duration.
+    private func durationBadge(_ text: String) -> some View {
+        HStack(spacing: Orbe.Space.s2) {
+            Image(systemName: "play.fill").font(.system(size: 8, weight: .semibold))
+            if !text.isEmpty { Text(text).font(Orbe.font(.label)) }
+        }
+        .foregroundStyle(Orbe.chromeTexte)
+        .padding(.horizontal, Orbe.Space.s3)
+        .padding(.vertical, Orbe.Space.s1)
+        .background(Orbe.chrome.opacity(0.8), in: Capsule())
+        .padding(Orbe.Space.s3)
     }
 }
 

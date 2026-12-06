@@ -391,11 +391,14 @@ struct OrbeSegmented<Value: Hashable>: View {
 struct OrbeMenuPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(Value, String)]
+    /// Options shown greyed, out of reach.
+    var disabled: Set<Value> = []
 
     var body: some View {
         Menu {
             ForEach(options.indices, id: \.self) { i in
                 Button(options[i].1) { selection = options[i].0 }
+                    .disabled(disabled.contains(options[i].0))
             }
         } label: {
             HStack(spacing: Orbe.Space.s3) {

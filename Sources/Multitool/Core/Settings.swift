@@ -202,7 +202,7 @@ final class Settings: ObservableObject {
         }
         if let v = defaults.object(forKey: "screenshot.gifWidth") as? Double {
             // The nearest of the 3 widths the export offers.
-            screenshotGIFWidth = [1.0, 0.66, 0.5].min { abs($0 - v) < abs($1 - v) } ?? 1
+            screenshotGIFWidth = AnimationExporter.gifWidthFractions.min { abs($0 - v) < abs($1 - v) } ?? 1
         }
         if let v = defaults.object(forKey: "screenshot.retentionDays") as? Int { screenshotRetentionDays = max(0, v) }
         if let v = defaults.object(forKey: "screenshot.maxGigabytes") as? Int { screenshotMaxGigabytes = max(0, v) }

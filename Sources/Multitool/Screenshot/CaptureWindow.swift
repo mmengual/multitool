@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import ImageIO
 import SwiftUI
@@ -25,7 +26,12 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
     /// On quit, before the index is saved: the text being typed is kept, and
     /// the pending renders are written.
     static func prepareForQuit() {
-        if created { shared.model.editor.commitText() }
+        if created {
+            shared.model.editor.commitText()
+            shared.model.cancelExport()
+        }
+        // The export can't clean up after itself once the app is gone.
+        AnimationExporter.removeTemporaryFiles()
         if CaptureStore.isLoaded { CaptureStore.shared.writePendingRenders() }
     }
 
@@ -46,6 +52,7 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
     func hide() {
         model.editor.commitText()
         model.editor.abandonGestures()
+        model.releasePlayer()
         window?.orderOut(nil)
     }
 
@@ -83,6 +90,7 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         removeKeyMonitor()
+        model.releasePlayer()
         // The text being typed is kept, the undo history starts over.
         model.editor.reset()
         DockPresence.windowClosed(.captures)
@@ -148,6 +156,9 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
         let cmd = flags.contains(.command)
         // ⇧ and caps lock don't count.
         let plain = flags.isDisjoint(with: [.command, .control, .option])
+        if model.selectedAnimation != nil, let handled = handleAnimation(event, cmd: cmd, plain: plain) {
+            return handled
+        }
         switch event.keyCode {
         case 125: model.move(1, extending: flags.contains(.shift)); return true    // ↓
         case 126: model.move(-1, extending: flags.contains(.shift)); return true   // ↑
@@ -175,6 +186,21 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
         }
         return true
     }
+
+    /// 1 animation selected: Space plays or pauses, the annotation keys are
+    /// swallowed without effect. nil: the general router decides.
+    private func handleAnimation(_ event: NSEvent, cmd: Bool, plain: Bool) -> Bool? {
+        switch event.keyCode {
+        case 49 where plain: model.togglePlayback(); return true                  // space
+        case 53: close(); return true                                             // ⎋
+        case 51 where plain, 117 where plain: return true                         // ⌫ ⌦
+        default: break
+        }
+        guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return nil }
+        if plain, AnnotationTool(key: chars) != nil { return true }
+        if cmd, chars == "z" { return true }                                      // ⌘Z ⇧⌘Z
+        return nil
+    }
 }
 
 /// What the captures window shows and does: the selection and its actions.
@@ -188,12 +214,22 @@ final class CaptureWindowModel: ObservableObject {
     @Published private(set) var preview: NSImage?
     /// false while the thumbnail stands in for the full image.
     @Published private(set) var previewIsFinal = false
+    /// Non-nil when the single selection is an animation.
+    @Published private(set) var player: AVPlayer?
+    /// A GIF export is running: its progress, 0 to 1.
+    @Published private(set) var exportProgress: Double?
     /// The annotations of the single selected capture.
     let editor = AnnotationEditor()
     /// The capture the arrows move from, and the end a ⇧ extension starts from.
     private(set) var cursor: UUID?
     private var anchor: UUID?
     private var previewID: UUID?
+    /// The loop of `player`, and the animation it plays.
+    private var looper: AVPlayerLooper?
+    private var playerID: UUID?
+    private var exportTask: Task<Void, Never>?
+    /// Tells a late progress report of a finished export from the current one.
+    private var exportToken = 0
 
     var onClose: () -> Void = {}
     weak var window: NSWindow?
@@ -253,6 +289,12 @@ final class CaptureWindowModel: ObservableObject {
 
     var selectedItems: [CaptureItem] { items.filter { selection.contains($0.id) } }
 
+    /// The single selected capture when it is an animation.
+    var selectedAnimation: CaptureItem? {
+        guard selection.count == 1, let item = selectedItems.first, item.kind == .animation else { return nil }
+        return item
+    }
+
     /// The annotated file when there is one, else the original.
     func exportURL(for item: CaptureItem) -> URL { store.exportURL(for: item) }
 
@@ -274,8 +316,14 @@ final class CaptureWindowModel: ObservableObject {
         } else if selection.isEmpty, let newest = items.first {
             selectOnly(newest.id)
         }
-        // After a close, the selection is the same but the editor was reset.
-        editor.load(selection.count == 1 ? selectedItems.first : nil)
+        // After a close, the selection is the same but the editor was reset,
+        // and the player released.
+        if let animation = selectedAnimation {
+            editor.load(nil)
+            loadPlayer(for: animation)
+        } else {
+            editor.load(selection.count == 1 ? selectedItems.first : nil)
+        }
     }
 
     /// A click in the grid: the grid already applied ⌘ and ⇧.
@@ -332,7 +380,10 @@ final class CaptureWindowModel: ObservableObject {
     private func copy(_ chosen: [CaptureItem]) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        if chosen.count == 1 {
+        if chosen.count == 1, chosen[0].kind == .animation {
+            // The MP4 file itself: pasted in Teams or the Finder, it arrives as a file.
+            pasteboard.writeObjects([store.exportURL(for: chosen[0]) as NSURL])
+        } else if chosen.count == 1 {
             let url = store.exportURL(for: chosen[0])
             let entry = NSPasteboardItem()
             if let png = try? Data(contentsOf: url) {
@@ -353,7 +404,14 @@ final class CaptureWindowModel: ObservableObject {
         editor.commitText()
         let chosen = selectedItems
         guard let window, window.attachedSheet == nil, !chosen.isEmpty else { return }
-        if chosen.count == 1 {
+        // One GIF export at a time.
+        if exportTask != nil {
+            NSSound.beep()
+            return
+        }
+        if chosen.count == 1, chosen[0].kind == .animation {
+            saveAnimation(chosen[0], in: window)
+        } else if chosen.count == 1 {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = chosen[0].fileName
             panel.allowedContentTypes = [.png]
@@ -375,6 +433,76 @@ final class CaptureWindowModel: ObservableObject {
                 self?.export(chosen, to: url, name: nil)
             }
         }
+    }
+
+    /// The save panel of 1 animation: MP4 or GIF, with the weight before the export.
+    private func saveAnimation(_ item: CaptureItem, in window: NSWindow) {
+        let movie = store.fileURL(for: item)
+        let choice = AnimationExportChoice(item: item, movie: movie)
+        let panel = NSSavePanel()
+        let base = (item.fileName as NSString).deletingPathExtension
+        panel.nameFieldStringValue = base + "." + choice.format.fileExtension
+        panel.allowedContentTypes = [choice.format.contentType]
+        panel.canCreateDirectories = true
+        panel.appearance = NSAppearance(named: .darkAqua)
+        let accessory = NSHostingView(rootView: AnimationExportOptions(choice: choice))
+        accessory.setFrameSize(accessory.fittingSize)
+        panel.accessoryView = accessory
+        choice.onFormatChange = { [weak panel] format in
+            guard let panel else { return }
+            panel.allowedContentTypes = [format.contentType]
+            let name = (panel.nameFieldStringValue as NSString).deletingPathExtension
+            panel.nameFieldStringValue = name + "." + format.fileExtension
+        }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            choice.stop()
+            guard response == .OK, let url = panel.url else { return }
+            choice.remember()
+            self?.exportAnimation(item, movie: movie, format: choice.format, options: choice.gif, to: url)
+        }
+    }
+
+    /// Writes the name confirmed by the panel, which already asked before replacing.
+    private func exportAnimation(_ item: CaptureItem, movie: URL, format: AnimationFormat, options: GIFOptions,
+                                 to url: URL) {
+        guard format == .gif else {
+            do {
+                try AnimationExporter.copyMovie(movie, to: url)
+            } catch {
+                Log.screenshot.error("export failed: \(error.localizedDescription, privacy: .public)")
+                NSSound.beep()
+            }
+            return
+        }
+        exportToken += 1
+        let token = exportToken
+        exportProgress = 0
+        let report: @Sendable (Double) -> Void = { [weak self] value in
+            Task { @MainActor in
+                guard let self, self.exportToken == token, self.exportTask != nil else { return }
+                self.exportProgress = value
+            }
+        }
+        // Closing the window doesn't stop it: the model outlives the window.
+        exportTask = Task { [weak self] in
+            do {
+                try await AnimationExporter.writeGIF(movie: movie, scale: item.scale, options: options, to: url,
+                                                     progress: report)
+                Log.screenshot.info("GIF export done")
+            } catch is CancellationError {
+                Log.screenshot.info("GIF export cancelled")
+            } catch {
+                Log.screenshot.error("GIF export failed: \(String(describing: error), privacy: .public)")
+                NSSound.beep()
+            }
+            guard let self, self.exportToken == token else { return }
+            self.exportTask = nil
+            self.exportProgress = nil
+        }
+    }
+
+    func cancelExport() {
+        exportTask?.cancel()
     }
 
     /// Copies the files, never over an existing one: " 2", " 3" are added instead.
@@ -411,6 +539,8 @@ final class CaptureWindowModel: ObservableObject {
         guard let first = items.firstIndex(where: { selection.contains($0.id) }) else { return }
         let remaining = items.filter { !selection.contains($0.id) }
         let next = remaining.isEmpty ? nil : remaining[min(first, remaining.count - 1)]
+        // The movie is let go before its file goes.
+        if let playerID, chosen.contains(where: { $0.id == playerID }) { releasePlayer() }
         store.delete(chosen)
         for item in chosen { thumbnails.removeObject(forKey: item.id as NSUUID) }
         selectOnly(next?.id)
@@ -424,11 +554,50 @@ final class CaptureWindowModel: ObservableObject {
         for item in chosen where item.pinned != pin { store.togglePin(item) }
     }
 
+    // MARK: Playback
+
+    func togglePlayback() {
+        guard let player else { return }
+        if player.rate == 0 { player.play() } else { player.pause() }
+    }
+
+    /// Plays the animation from its start, in a loop, unless it already plays.
+    private func loadPlayer(for item: CaptureItem) {
+        guard player == nil || playerID != item.id else { return }
+        releasePlayer()
+        let queue = AVQueuePlayer()
+        queue.isMuted = true
+        queue.preventsDisplaySleepDuringVideoPlayback = false
+        looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: store.fileURL(for: item)))
+        playerID = item.id
+        player = queue
+        queue.play()
+    }
+
+    /// On a selection change, a hide, a close, and before the animation is deleted.
+    func releasePlayer() {
+        player?.pause()
+        looper?.disableLooping()
+        looper = nil
+        playerID = nil
+        if player != nil { player = nil }
+    }
+
     // MARK: Preview
 
     /// Also points the editor at the single selected capture: a text being
     /// typed on the previous one is validated first.
     private func updatePreview() {
+        if let animation = selectedAnimation {
+            // No annotations on an animation: the player stands in for the canvas.
+            editor.load(nil)
+            previewID = nil
+            preview = nil
+            previewIsFinal = false
+            loadPlayer(for: animation)
+            return
+        }
+        releasePlayer()
         guard selection.count == 1, let item = selectedItems.first else {
             editor.load(nil)
             previewID = nil

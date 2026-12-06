@@ -436,3 +436,22 @@ Le lot touche 13 fichiers : il est réalisé en 2 passes qui se suivent.
 ## 7. Mineurs notés, sans correction
 
 (à remplir après la relecture indépendante)
+
+## 8. Mesures et décisions prises pendant la réalisation
+
+- **Estimation du GIF.** L'encodeur de macOS n'écrit pas chaque image entière : il n'écrit
+  que ce qui change d'une image à l'autre. La règle de 3.3 (8 images espacées) donnait
+  68 % d'écart. L'estimation encode 3 suites de 48 images consécutives, ou tout le GIF
+  s'il a 144 images au plus. Mesuré : 0 % d'écart sur 3 secondes, 3,6 % sur 60 secondes.
+- **Mémoire de l'export GIF.** Mesuré sur 60 secondes en 640 × 400 : 2,34 Go de pic,
+  pendant `CGImageDestinationFinalize`, soit environ 11 octets par pixel et par image.
+  L'encodeur de macOS garde tout le GIF en mémoire avant de l'écrire. La limite de
+  60 secondes ne suffit pas : une zone de 1280 × 800 demanderait 8 Go.
+- **Budget du GIF.** `AnimationExporter.gifPixelBudget = 90 000 000` : un GIF est permis
+  quand `largeur × hauteur × nombre d'images` reste sous ce budget, soit 1 Go de pic
+  environ. Dans le panneau, une largeur hors budget est grisée. Quand aucune largeur ne
+  tient, le GIF est grisé avec « Animé trop long ou trop grand pour un GIF ». La limite
+  de 60 secondes reste. Si la largeur gardée dans les réglages est hors budget, le
+  panneau prend la plus grande largeur permise. `writeGIF` refuse aussi un export hors
+  budget, par une erreur.
+- Écrire le GIF par morceaux pour lever ce budget est une question ouverte, à arbitrer.
