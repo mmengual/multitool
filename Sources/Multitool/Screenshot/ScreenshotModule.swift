@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 
-/// Wires the screenshot pieces to the settings: the 3 global shortcuts only
+/// Wires the screenshot pieces to the settings: the 4 global shortcuts only
 /// exist while the module is enabled. Captures stay on disk when it is off.
 @MainActor
 final class ScreenshotModule {
@@ -10,16 +10,28 @@ final class ScreenshotModule {
     /// nil until the settings were applied once.
     private var enabled: Bool?
     /// One capture at a time, from the shortcut press to the image in the store.
+    /// A recording holds it from the selector to the movie in the store.
     private var busy = false
     /// Counts switch-offs: a capture that sees it change mid-way doesn't reopen the window.
     private var switchOffs = 0
     /// Its own selector: Region Share keeps its own state and minimum size.
     private let selector = RegionSelector()
+    private let recorder = CaptureRecorder.shared
+    /// The recording in progress, from its start to the movie in the store.
+    private var recording: Recording?
+
+    private struct Recording {
+        /// The captures window was visible before: it comes back on a failure.
+        let reopen: Bool
+        let generation: Int
+        var stopping = false
+    }
 
     private enum HotKeyName {
         static let fullScreen = "screenshot.fullScreen"
         static let region = "screenshot.region"
         static let gallery = "screenshot.gallery"
+        static let record = "screenshot.record"
     }
 
     func start() {
@@ -31,6 +43,18 @@ final class ScreenshotModule {
                 self?.apply(enabled: enabled, fullScreen: fullScreen, region: region, gallery: gallery)
             }
             .store(in: &cancellables)
+        // CombineLatest4 is full: the 4th shortcut has its own subscription.
+        s.$screenshotEnabled.combineLatest(s.$screenshotRecordHotKey)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled, record in
+                if enabled {
+                    HotKeyCenter.shared.register(HotKeyName.record, combo: record) { [weak self] in self?.toggleRecording() }
+                } else {
+                    HotKeyCenter.shared.unregister(HotKeyName.record)
+                }
+            }
+            .store(in: &cancellables)
+        recorder.onInterrupted = { [weak self] in self?.stopRecording() }
     }
 
     func stop() {
@@ -55,7 +79,12 @@ final class ScreenshotModule {
                 switchOffs += 1
                 // hide() doesn't call onComplete: release the guard here.
                 selector.hide()
-                busy = false
+                if recording != nil {
+                    // Kept in the gallery, the window stays closed. The stop releases the guard.
+                    stopRecording()
+                } else {
+                    busy = false
+                }
                 CaptureWindowController.shared.close()
             }
         }
@@ -95,6 +124,92 @@ final class ScreenshotModule {
 
     func openGallery() {
         CaptureWindowController.shared.show()
+    }
+
+    // MARK: Recording
+
+    /// The shortcut: starts (region selection first) or stops. Ignored while
+    /// the recording starts or ends.
+    func toggleRecording() {
+        switch recorder.state {
+        case .idle: startRecording()
+        case .recording: stopRecording()
+        case .starting, .finishing: return
+        }
+    }
+
+    /// The menu bar icon, the automatic stop, the switch-off.
+    func stopRecording() {
+        guard var current = recording, !current.stopping else { return }
+        current.stopping = true
+        recording = current
+        if recorder.state == .starting {
+            // Marks the cancellation: `record` sees the start fail and cleans up.
+            Task { _ = await recorder.stop() }
+            return
+        }
+        Task { await finishRecording(current) }
+    }
+
+    private func startRecording() {
+        // ⇧⌘5 during the selector, or during an image capture: ignored.
+        guard !busy else { return }
+        guard CaptureEngine.ensurePermission() else { return }
+        busy = true
+        let (wasVisible, _) = hideWindow()
+        let screen = CaptureEngine.targetScreen()
+        selector.onComplete = { [weak self] rect in
+            guard let self else { return }
+            guard let rect else {
+                // Escape or a region under 32 × 32 points: nothing to record.
+                self.busy = false
+                if wasVisible { CaptureWindowController.shared.show() }
+                return
+            }
+            Task { await self.record(screen: screen, region: rect, reopen: wasVisible) }
+        }
+        // Smaller than 32 × 32 points, a recording is a mistake.
+        selector.show(on: screen, minimumSize: CGSize(width: 32, height: 32))
+    }
+
+    /// The window was hidden before: no window number to exclude, the recorder
+    /// leaves every Multitool window out.
+    private func record(screen: NSScreen, region: CGRect, reopen: Bool) async {
+        let generation = switchOffs
+        recording = Recording(reopen: reopen, generation: generation)
+        do {
+            try await recorder.start(screen: screen, region: region,
+                                     destination: CaptureStore.shared.newRecordingURL())
+        } catch {
+            recording = nil
+            busy = false
+            if case CaptureError.cancelled = error { return }
+            Log.screenshot.error("recording failed to start: \(String(describing: error), privacy: .public)")
+            NSSound.beep()
+            if reopen && switchOffs == generation { CaptureWindowController.shared.show() }
+        }
+    }
+
+    private func finishRecording(_ current: Recording) async {
+        defer {
+            recording = nil
+            busy = false
+        }
+        // Switched off during the recording: the movie is kept, the window stays closed.
+        var stillOn: Bool { switchOffs == current.generation }
+        guard let movie = await recorder.stop() else {
+            Log.screenshot.error("recording ended without a usable movie")
+            NSSound.beep()
+            if current.reopen && stillOn { CaptureWindowController.shared.show() }
+            return
+        }
+        guard let item = await CaptureStore.shared.add(movie: movie) else {
+            NSSound.beep()
+            if current.reopen && stillOn { CaptureWindowController.shared.show() }
+            return
+        }
+        Log.screenshot.info("recording \(item.pixelWidth)×\(item.pixelHeight) added")
+        if stillOn { CaptureWindowController.shared.show(selecting: item.id) }
     }
 
     /// Orders the window out without closing it, so the Dock icon stays during

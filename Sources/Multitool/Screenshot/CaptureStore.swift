@@ -16,6 +16,8 @@ struct CaptureItem: Codable, Identifiable, Equatable {
     /// The whole capture folder, thumbnail included: what retention counts.
     var byteSize: Int64
     var pinned: Bool
+    /// Seconds, animations only. Optional: older indexes don't have it.
+    var duration: Double? = nil
 }
 
 /// The gallery, in ~/Library/Application Support/Multitool/Captures: an index
@@ -30,6 +32,8 @@ final class CaptureStore: ObservableObject {
 
     private let directory = AppInfo.supportDirectory("Captures")
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
+    /// Movies being recorded. Not a UUID: the index matching never takes it for a capture.
+    private var recordingDirectory: URL { directory.appendingPathComponent(".recording", isDirectory: true) }
     /// Names handed out to captures still being encoded, so 2 in a row stay distinct.
     private var reservedNames: Set<String> = []
     private var saveWork: DispatchWorkItem?
@@ -86,7 +90,7 @@ final class CaptureStore: ObservableObject {
     func add(image: CGImage, scale: Double) async -> CaptureItem? {
         let id = UUID()
         let date = Date()
-        let fileName = uniqueFileName(for: date)
+        let fileName = uniqueFileName(prefix: "Capture", extension: "png", for: date)
         reservedNames.insert(fileName)
         defer { reservedNames.remove(fileName) }
         let folder = folderURL(id)
@@ -110,14 +114,67 @@ final class CaptureStore: ObservableObject {
         }
     }
 
+    /// A free path in Captures/.recording/ for the recorder. Creates the folder (0700).
+    func newRecordingURL() -> URL {
+        try? FileManager.default.createDirectory(at: recordingDirectory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        return recordingDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+    }
+
+    /// Moves the finished movie into its capture folder, writes the thumbnail, adds the item.
+    /// Removes the movie when it can't be added.
+    func add(movie: RecordedMovie) async -> CaptureItem? {
+        let id = UUID()
+        let date = Date()
+        let fileName = uniqueFileName(prefix: "Enregistrement", extension: "mp4", for: date)
+        reservedNames.insert(fileName)
+        defer { reservedNames.remove(fileName) }
+        let folder = folderURL(id)
+        let fileURL = folder.appendingPathComponent(fileName)
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
+            // Same volume: a rename, instant even for a long recording.
+            try fm.moveItem(at: movie.url, to: fileURL)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        } catch {
+            Log.screenshot.error("recording move failed: \(error.localizedDescription, privacy: .public)")
+            try? fm.removeItem(at: folder)
+            try? fm.removeItem(at: movie.url)
+            return nil
+        }
+        // A missing thumbnail costs the recording nothing: the gallery shows it without a preview.
+        await Self.writeMovieThumbnail(movie: fileURL, to: folder.appendingPathComponent(Self.thumbnailName))
+        guard fm.fileExists(atPath: fileURL.path) else { return nil }
+        let item = CaptureItem(id: id, kind: .animation, createdAt: date, fileName: fileName,
+                               pixelWidth: movie.pixelWidth, pixelHeight: movie.pixelHeight,
+                               scale: movie.scale, byteSize: Self.folderSize(folder), pinned: false,
+                               duration: movie.duration)
+        items.insert(item, at: 0)
+        prune()
+        scheduleSave()
+        return item
+    }
+
+    private nonisolated static func writeMovieThumbnail(movie: URL, to url: URL) async {
+        do {
+            let png = try await AnimationExporter.thumbnail(movie: movie, maxPixels: thumbnailMaxPixels)
+            try png.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            Log.screenshot.error("recording thumbnail failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     /// "Capture 2026-12-06 à 15.17.32.png", then "… 15.17.32 2.png" within the same second.
-    private func uniqueFileName(for date: Date) -> String {
-        let base = "Capture " + Self.nameFormatter.string(from: date)
+    private func uniqueFileName(prefix: String, extension ext: String, for date: Date) -> String {
+        let base = prefix + " " + Self.nameFormatter.string(from: date)
         let taken = Set(items.map(\.fileName)).union(reservedNames)
-        var name = base + ".png"
+        var name = "\(base).\(ext)"
         var n = 2
         while taken.contains(name) {
-            name = "\(base) \(n).png"
+            name = "\(base) \(n).\(ext)"
             n += 1
         }
         return name
@@ -245,6 +302,8 @@ final class CaptureStore: ObservableObject {
     /// Reads the index and matches it with the folders on disk: the index is
     /// saved with a delay, so a crash can leave folders without an entry.
     private func load() {
+        // What a quit or a crash during a recording leaves: a file without its end, unreadable.
+        try? FileManager.default.removeItem(at: recordingDirectory)
         var indexed: [CaptureItem] = []
         if let data = try? Data(contentsOf: indexURL) {
             if let entries = try? JSONSerialization.jsonObject(with: data) as? [Any] {
@@ -278,23 +337,29 @@ final class CaptureStore: ObservableObject {
 
         var result: [CaptureItem] = []
         var changed = false
+        /// Animations indexed by the 0.9.0, which didn't know `duration`.
+        var undated: [UUID] = []
         for var item in indexed {
             if folders[item.id] != nil, fm.fileExists(atPath: fileURL(for: item).path) {
                 if Self.removeOrphanRender(in: folderURL(item.id)) {
                     item.byteSize = Self.folderSize(folderURL(item.id))
                     changed = true
                 }
+                if item.kind == .animation, item.duration == nil { undated.append(item.id) }
                 result.append(item)
                 folders[item.id] = nil
             } else {
                 changed = true
             }
         }
+        var movies: [(id: UUID, folder: URL, name: String)] = []
         for (id, folder) in folders where !foreignIDs.contains(id) {
             changed = true
             switch Self.recover(id: id, folder: folder) {
             case .recovered(let item):
                 result.append(item)
+            case .movie(let name):
+                movies.append((id, folder, name))
             case .noCaptureFile:
                 // What an interrupted write leaves behind.
                 try? fm.removeItem(at: folder)
@@ -307,6 +372,59 @@ final class CaptureStore: ObservableObject {
         if changed {
             Log.screenshot.info("index matched with the folders: \(result.count) capture(s)")
             scheduleSave()
+        }
+        readMovies(orphans: movies, undated: undated)
+    }
+
+    /// Movies are read by AVFoundation's async API, after the load: the
+    /// orphan ones are inserted at their place by date, the undated ones get their duration.
+    private func readMovies(orphans: [(id: UUID, folder: URL, name: String)], undated: [UUID]) {
+        guard !orphans.isEmpty || !undated.isEmpty else { return }
+        // A movie has no resolution written in it: the main screen's is the best guess.
+        let scale = Double(NSScreen.main?.backingScaleFactor ?? 2)
+        Task { [weak self] in
+            let fm = FileManager.default
+            var changed = false
+            for orphan in orphans {
+                let url = orphan.folder.appendingPathComponent(orphan.name)
+                guard let info = await MovieInfo.read(url) else {
+                    Log.screenshot.error("capture folder \(orphan.id.uuidString, privacy: .public) left aside: \(orphan.name, privacy: .public) is not a readable movie")
+                    continue
+                }
+                let thumbnail = orphan.folder.appendingPathComponent(Self.thumbnailName)
+                if !fm.fileExists(atPath: thumbnail.path) { await Self.writeMovieThumbnail(movie: url, to: thumbnail) }
+                // Deleted in the meantime, or already there: nothing to insert.
+                guard let self, fm.fileExists(atPath: url.path),
+                      !self.items.contains(where: { $0.id == orphan.id }) else { continue }
+                let attributes = try? fm.attributesOfItem(atPath: url.path)
+                let date = attributes?[.creationDate] as? Date ?? attributes?[.modificationDate] as? Date ?? Date()
+                let item = CaptureItem(id: orphan.id, kind: .animation, createdAt: date, fileName: orphan.name,
+                                       pixelWidth: info.pixelWidth, pixelHeight: info.pixelHeight, scale: scale,
+                                       byteSize: Self.folderSize(orphan.folder), pinned: false,
+                                       duration: info.duration)
+                let index = self.items.firstIndex { $0.createdAt < date } ?? self.items.count
+                self.items.insert(item, at: index)
+                changed = true
+            }
+            for id in undated {
+                guard let self, let item = self.items.first(where: { $0.id == id }) else { continue }
+                let url = self.fileURL(for: item)
+                let folder = self.folderURL(id)
+                guard let info = await MovieInfo.read(url) else {
+                    Log.screenshot.error("capture \(id.uuidString, privacy: .public): \(item.fileName, privacy: .public) is not a readable movie")
+                    continue
+                }
+                let thumbnail = folder.appendingPathComponent(Self.thumbnailName)
+                if !fm.fileExists(atPath: thumbnail.path) { await Self.writeMovieThumbnail(movie: url, to: thumbnail) }
+                guard let index = self.items.firstIndex(where: { $0.id == id }) else { continue }
+                self.items[index].duration = info.duration
+                self.items[index].byteSize = Self.folderSize(folder)
+                changed = true
+            }
+            if changed, let self {
+                Log.screenshot.info("movies read: \(orphans.count) orphan(s), \(undated.count) without duration")
+                self.scheduleSave()
+            }
         }
     }
 
@@ -327,6 +445,8 @@ final class CaptureStore: ObservableObject {
 
     private enum Recovery {
         case recovered(CaptureItem)
+        /// An MP4: read afterwards by `readMovies`, never classed unreadable here.
+        case movie(String)
         case noCaptureFile
         case unreadable(String)
     }
@@ -355,6 +475,7 @@ final class CaptureStore: ObservableObject {
             .sorted()
         guard let name = candidates.first(where: { $0.lowercased().hasSuffix(".png") }) ?? candidates.first
         else { return .noCaptureFile }
+        if name.lowercased().hasSuffix(".mp4") { return .movie(name) }
         let url = folder.appendingPathComponent(name)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -425,8 +546,9 @@ extension CaptureStore {
         return .readable(edits)
     }
 
-    /// Empty when no edits.json, or when it can't be read.
+    /// Empty when no edits.json, or when it can't be read. Always empty for an animation.
     func edits(for item: CaptureItem) -> CaptureEdits {
+        guard item.kind == .image else { return CaptureEdits() }
         switch storedEdits(item.id) {
         case .readable(let edits):
             return edits
@@ -442,8 +564,9 @@ extension CaptureStore {
     /// Empty edits remove edits.json and rendered/, and the thumbnail is made
     /// again from the original at once: the capture is its original again.
     /// An unreadable edits.json is copied to edits.json.bak before it is overwritten.
+    /// An animation has no annotations: nothing is written.
     func setEdits(_ edits: CaptureEdits, for item: CaptureItem) {
-        guard let current = items.first(where: { $0.id == item.id }) else { return }
+        guard let current = items.first(where: { $0.id == item.id }), current.kind == .image else { return }
         let fm = FileManager.default
         guard fm.fileExists(atPath: folderURL(item.id).path) else { return }
         if case .unreadable = storedEdits(item.id), !backUpEdits(item.id) { return }
@@ -512,6 +635,8 @@ extension CaptureStore {
     /// rendered here when needed, and the original is the fallback.
     func exportURL(for item: CaptureItem) -> URL {
         let original = fileURL(for: item)
+        // An animation is never flattened: its edits.json isn't even read.
+        guard item.kind == .image else { return original }
         let edits: CaptureEdits
         switch storedEdits(item.id) {
         case .none:

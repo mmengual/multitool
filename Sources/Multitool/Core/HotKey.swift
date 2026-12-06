@@ -14,6 +14,8 @@ struct KeyCombo: Codable, Equatable {
                                                   modifiers: UInt32(cmdKey | shiftKey))
     static let defaultScreenshotGallery = KeyCombo(keyCode: UInt32(kVK_ANSI_2),
                                                    modifiers: UInt32(cmdKey | shiftKey))
+    static let defaultScreenshotRecord = KeyCombo(keyCode: UInt32(kVK_ANSI_5),
+                                                  modifiers: UInt32(cmdKey | shiftKey))
 
     init(keyCode: UInt32, modifiers: UInt32) {
         self.keyCode = keyCode

@@ -16,6 +16,8 @@ struct ScreenshotPane: View {
                 OrbeFilet()
                 shortcutRow("Zone", id: "region", combo: $settings.screenshotRegionHotKey)
                 OrbeFilet()
+                shortcutRow("Enregistrer une zone", id: "record", combo: $settings.screenshotRecordHotKey)
+                OrbeFilet()
                 shortcutRow("Ouvrir la galerie", id: "gallery", combo: $settings.screenshotGalleryHotKey)
             }
 
@@ -77,6 +79,7 @@ struct ScreenshotPane: View {
         .onChange(of: settings.screenshotFullScreenHotKey) { _, _ in refreshHeld() }
         .onChange(of: settings.screenshotRegionHotKey) { _, _ in refreshHeld() }
         .onChange(of: settings.screenshotGalleryHotKey) { _, _ in refreshHeld() }
+        .onChange(of: settings.screenshotRecordHotKey) { _, _ in refreshHeld() }
     }
 
     private var unpinned: [CaptureItem] { store.items.filter { !$0.pinned } }
@@ -99,6 +102,7 @@ struct ScreenshotPane: View {
         let shortcuts: [(String, KeyCombo?)] = [
             ("full", settings.screenshotFullScreenHotKey),
             ("region", settings.screenshotRegionHotKey),
+            ("record", settings.screenshotRecordHotKey),
             ("gallery", settings.screenshotGalleryHotKey),
         ]
         var held: Set<String> = []

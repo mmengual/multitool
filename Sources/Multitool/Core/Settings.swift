@@ -106,6 +106,18 @@ final class Settings: ObservableObject {
     @Published var screenshotGalleryHotKey: KeyCombo? = KeyCombo.defaultScreenshotGallery {
         didSet { saveCodable(screenshotGalleryHotKey, forKey: "screenshot.galleryHotKey") }
     }
+    /// Starts a region recording, and stops it.
+    @Published var screenshotRecordHotKey: KeyCombo? = KeyCombo.defaultScreenshotRecord {
+        didSet { saveCodable(screenshotRecordHotKey, forKey: "screenshot.recordHotKey") }
+    }
+    /// Format and GIF width last chosen when exporting an animation.
+    @Published var screenshotAnimationFormat: AnimationFormat = .mp4 {
+        didSet { defaults.set(screenshotAnimationFormat.rawValue, forKey: "screenshot.animationFormat") }
+    }
+    /// A fraction of the capture's width: 1, 0.66 or 0.5.
+    @Published var screenshotGIFWidth: Double = 1 {
+        didSet { defaults.set(screenshotGIFWidth, forKey: "screenshot.gifWidth") }
+    }
     /// 0 = keep forever.
     @Published var screenshotRetentionDays: Int = 30 {
         didSet { defaults.set(screenshotRetentionDays, forKey: "screenshot.retentionDays") }
@@ -181,6 +193,16 @@ final class Settings: ObservableObject {
         }
         if defaults.object(forKey: "screenshot.galleryHotKey") != nil {
             screenshotGalleryHotKey = loadCodable(KeyCombo?.self, forKey: "screenshot.galleryHotKey") ?? nil
+        }
+        if defaults.object(forKey: "screenshot.recordHotKey") != nil {
+            screenshotRecordHotKey = loadCodable(KeyCombo?.self, forKey: "screenshot.recordHotKey") ?? nil
+        }
+        if let v = defaults.string(forKey: "screenshot.animationFormat").flatMap(AnimationFormat.init(rawValue:)) {
+            screenshotAnimationFormat = v
+        }
+        if let v = defaults.object(forKey: "screenshot.gifWidth") as? Double {
+            // The nearest of the 3 widths the export offers.
+            screenshotGIFWidth = [1.0, 0.66, 0.5].min { abs($0 - v) < abs($1 - v) } ?? 1
         }
         if let v = defaults.object(forKey: "screenshot.retentionDays") as? Int { screenshotRetentionDays = max(0, v) }
         if let v = defaults.object(forKey: "screenshot.maxGigabytes") as? Int { screenshotMaxGigabytes = max(0, v) }

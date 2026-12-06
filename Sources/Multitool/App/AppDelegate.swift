@@ -11,6 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popoverMonitor: Any?
     private var permissionTimer: Timer?
     private var cancellables: Set<AnyCancellable> = []
+    /// The 3 sources of the menu bar button, read by `refreshStatusButton`.
+    private var droppedKeys = 0
+    private var anomalyTitle: String?       // non-nil: the icon is tinted
+    private var recordingTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Orbe, theme `sombre`: every window, popover and alert is dark.
@@ -87,6 +91,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `--annotate-demo` adds a plain capture made for the test, annotates it with
         // one shape of each kind and opens the window on it. Delete it afterwards.
         if args.contains("--annotate-demo") { CaptureWindowController.shared.showAnnotationDemo() }
+        // `--record-demo <folder> [--record-seconds n]` records the region (100, 100, 640, 400)
+        // of the main screen for n seconds (3 by default), over a moving pattern, adds it
+        // to the gallery and opens the window on it. Delete it afterwards.
+        if let i = args.firstIndex(of: "--record-demo") {
+            let folder = args.indices.contains(i + 1) ? URL(fileURLWithPath: args[i + 1], isDirectory: true) : nil
+            let seconds = args.firstIndex(of: "--record-seconds")
+                .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 3
+            Task { await RecordDemo.run(seconds: max(1, seconds), exportFolder: folder) }
+        }
         if args.contains("--monitor") { MonitorWindowController.shared.show() }
         // `--monitor-startup`: same, on the Démarrage tab.
         if args.contains("--monitor-startup") {
@@ -141,7 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         ChatterDetector.shared.$totalDropped
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] count in self?.statusItem.button?.title = count > 0 ? " \(count)" : "" }
+            .sink { [weak self] count in
+                self?.droppedKeys = count
+                self?.refreshStatusButton()
+            }
             .store(in: &cancellables)
 
         settings.$monitorEnabled
@@ -155,9 +171,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] anomalies, enabled in
                 let flagged = enabled && anomalies.contains { $0.severity != .info }
-                self?.statusItem.button?.contentTintColor = flagged ? NSColor(Orbe.alerte) : nil
-                self?.statusItem.button?.toolTip = flagged ? anomalies.first?.title : "Multitool"
+                self?.anomalyTitle = flagged ? (anomalies.first?.title ?? "Multitool") : nil
+                self?.refreshStatusButton()
             }
+            .store(in: &cancellables)
+
+        // A recording takes over the button: a red stop icon and the time elapsed.
+        CaptureRecorder.shared.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in self?.recordingChanged(state) }
             .store(in: &cancellables)
 
         settings.$enabled
@@ -194,6 +216,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Status item and popover
 
+    private func recordingChanged(_ state: CaptureRecorder.State) {
+        if case .recording = state {
+            if recordingTimer == nil {
+                let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                    Task { @MainActor in self?.refreshStatusButton() }
+                }
+                // Common modes: the time keeps running while a menu is open.
+                RunLoop.main.add(timer, forMode: .common)
+                recordingTimer = timer
+            }
+        } else {
+            recordingTimer?.invalidate()
+            recordingTimer = nil
+        }
+        // The published value lands after the sink: read it on the next pass.
+        DispatchQueue.main.async { [weak self] in self?.refreshStatusButton() }
+    }
+
+    /// The one place that decides what the button shows, from the recording,
+    /// the dropped keys and the anomalies.
+    private func refreshStatusButton() {
+        guard let button = statusItem?.button else { return }
+        if case .recording(let since) = CaptureRecorder.shared.state {
+            button.image = NSImage(systemSymbolName: "stop.circle.fill",
+                                   accessibilityDescription: "Arrêter l'enregistrement")
+            button.contentTintColor = .systemRed
+            let seconds = max(0, Int(Date().timeIntervalSince(since)))
+            button.title = String(format: " %d:%02d", seconds / 60, seconds % 60)
+            button.toolTip = "Arrêter l'enregistrement"
+        } else {
+            button.image = NSImage(systemSymbolName: "wrench.and.screwdriver",
+                                   accessibilityDescription: "Multitool")
+            button.contentTintColor = anomalyTitle != nil ? NSColor(Orbe.alerte) : nil
+            button.title = droppedKeys > 0 ? " \(droppedKeys)" : ""
+            button.toolTip = anomalyTitle ?? "Multitool"
+        }
+    }
+
     private func setUpStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
@@ -215,6 +275,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePopover(_ sender: NSStatusBarButton) {
+        // During a recording, the icon is its stop button.
+        if case .recording = CaptureRecorder.shared.state {
+            ScreenshotModule.shared.stopRecording()
+            return
+        }
         popover.isShown ? closePopover() : showPopover(from: sender)
     }
 
@@ -251,6 +316,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func openSettings(_ pane: SettingsPane?) {
         closePopover()
         SettingsWindowController.shared.show(pane)
+    }
+}
+
+/// `--record-demo`: a recording made for the test, never one of the user's.
+/// A Multitool window with a moving pattern covers the region and is kept in
+/// the image, so the movie has real, different frames. `--record-still`
+/// freezes the pattern: the screen doesn't change, the movie must last anyway.
+@MainActor
+enum RecordDemo {
+    /// Display-local top-left points of the main screen.
+    static let region = CGRect(x: 100, y: 100, width: 640, height: 400)
+
+    static func run(seconds: Double, exportFolder: URL?) async {
+        // Never asks: the permission is the user's to give.
+        guard CGPreflightScreenCaptureAccess() else {
+            Log.screenshot.error("record demo: Screen Recording permission missing")
+            return
+        }
+        guard let screen = NSScreen.screens.first else { return }
+        let still = CommandLine.arguments.contains("--record-still")
+        let pattern = PatternWindow(region: region, screen: screen, moving: !still)
+        pattern.orderFrontRegardless()
+        // ScreenCaptureKit lists a new window after a pass of the window server.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let keeping = pattern.windowNumber > 0 ? [CGWindowID(pattern.windowNumber)] : []
+        let recorder = CaptureRecorder.shared
+        let store = CaptureStore.shared
+        do {
+            try await recorder.start(screen: screen, region: region, destination: store.newRecordingURL(),
+                                     keeping: keeping)
+        } catch {
+            Log.screenshot.error("record demo: start failed: \(String(describing: error), privacy: .public)")
+            pattern.close()
+            return
+        }
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        let movie = await recorder.stop()
+        pattern.close()
+        guard let movie, let item = await store.add(movie: movie) else {
+            Log.screenshot.error("record demo: no movie added")
+            return
+        }
+        let file = store.fileURL(for: item)
+        let info = await MovieInfo.read(file)
+        let thumbnail = FileManager.default.fileExists(atPath: store.thumbnailURL(for: item).path)
+        Log.screenshot.info("""
+            record demo: capture \(item.id.uuidString, privacy: .public), \
+            file \(info?.pixelWidth ?? 0)×\(info?.pixelHeight ?? 0) px, \(info?.duration ?? 0) s \
+            for \(seconds) s asked, still=\(still), thumbnail=\(thumbnail), \
+            export folder \(exportFolder?.path ?? "none", privacy: .public)
+            """)
+        // The export to `exportFolder` comes here (lot 3, pass B), before the window opens.
+        CaptureWindowController.shared.show(selecting: item.id)
+    }
+
+    /// A small borderless window over the region: a block of color crossing it.
+    private final class PatternWindow: NSWindow {
+        private var timer: Timer?
+
+        init(region: CGRect, screen: NSScreen, moving: Bool) {
+            let frame = CGRect(x: screen.frame.minX + region.minX, y: screen.frame.maxY - region.maxY,
+                               width: region.width, height: region.height)
+            super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            isReleasedWhenClosed = false
+            level = .floating
+            hasShadow = false
+            let view = PatternView(frame: NSRect(origin: .zero, size: frame.size))
+            contentView = view
+            guard moving else { return }
+            let start = Date()
+            let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak view] _ in
+                Task { @MainActor in
+                    view?.phase = Date().timeIntervalSince(start)
+                    view?.needsDisplay = true
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+
+        override func close() {
+            timer?.invalidate()
+            timer = nil
+            super.close()
+        }
+    }
+
+    private final class PatternView: NSView {
+        var phase: TimeInterval = 0
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.white.setFill()
+            bounds.fill()
+            let side: CGFloat = 80
+            // Back and forth across the width in 2 seconds, the color turning with it.
+            let travel = bounds.width - side
+            let t = phase.truncatingRemainder(dividingBy: 2) / 2
+            let x = travel * CGFloat(t < 0.5 ? t * 2 : 2 - t * 2)
+            NSColor(hue: CGFloat(phase.truncatingRemainder(dividingBy: 4) / 4), saturation: 0.8,
+                    brightness: 0.9, alpha: 1).setFill()
+            NSRect(x: x, y: (bounds.height - side) / 2, width: side, height: side).fill()
+        }
     }
 }
 
