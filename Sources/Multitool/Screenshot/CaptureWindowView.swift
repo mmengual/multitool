@@ -9,7 +9,8 @@ private enum Layout {
     static let caption: CGFloat = 20
     static let header: CGFloat = 32
     static let titleBar: CGFloat = 46 // under the traffic lights
-    static let dragImage: CGFloat = 160
+    static let tool: CGFloat = 28
+    static let swatch: CGFloat = 16
 }
 
 struct CaptureWindowView: View {
@@ -63,11 +64,14 @@ struct CaptureWindowView: View {
                 if model.items.isEmpty {
                     emptyState
                 } else if model.selection.count == 1 {
-                    CapturePreview(image: model.preview,
-                                   urls: model.selectedItems.map { model.fileURL(for: $0) })
-                        .padding(.horizontal, Orbe.Densite.marge)
-                        .padding(.top, Layout.titleBar)
-                        .padding(.bottom, Orbe.Densite.marge)
+                    VStack(spacing: Orbe.Space.s4) {
+                        AnnotationToolbar(editor: model.editor)
+                        AnnotationCanvas(editor: model.editor, image: model.preview,
+                                         imageIsFinal: model.previewIsFinal)
+                    }
+                    .padding(.horizontal, Orbe.Densite.marge)
+                    .padding(.top, Layout.titleBar)
+                    .padding(.bottom, Orbe.Densite.marge)
                 } else if model.selection.count > 1 {
                     VStack(spacing: Orbe.Space.s3) {
                         Image(systemName: "square.stack")
@@ -302,9 +306,10 @@ private struct CaptureGrid: NSViewRepresentable {
                             with event: NSEvent) -> Bool { true }
 
         /// One dragging item per file URL; a selected thumbnail drags the whole selection.
+        /// The annotated file when there is one, rendered here if it is not written yet.
         func collectionView(_ collectionView: NSCollectionView,
                             pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-            item(at: indexPath).map { model.fileURL(for: $0) as NSURL }
+            item(at: indexPath).map { model.exportURL(for: $0) as NSURL }
         }
     }
 }
@@ -424,75 +429,103 @@ private struct DayHeaderView: View {
     }
 }
 
-// MARK: - Preview
+// MARK: - Annotation toolbar
 
-/// The selected capture, fitted to the space and never enlarged past its size
-/// in points. Dragging it hands the file over to another app.
-private struct CapturePreview: NSViewRepresentable {
-    let image: NSImage?
-    let urls: [URL]
+/// Tools, colors, weights, undo and revert, above the canvas. Too narrow for
+/// the window, it scrolls sideways.
+private struct AnnotationToolbar: View {
+    @ObservedObject var editor: AnnotationEditor
 
-    func makeNSView(context: Context) -> PreviewImageView {
-        let view = PreviewImageView()
-        view.imageScaling = .scaleProportionallyDown
-        view.imageAlignment = .alignCenter
-        view.isEditable = false
-        view.animates = false
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        return view
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            bar(stretched: true)
+            ScrollView(.horizontal, showsIndicators: false) { bar(stretched: false) }
+        }
     }
 
-    func updateNSView(_ view: PreviewImageView, context: Context) {
-        if view.image !== image { view.image = image }
-        view.fileURLs = urls
+    private func bar(stretched: Bool) -> some View {
+        HStack(spacing: Orbe.Space.s4) {
+            group {
+                ForEach(AnnotationTool.allCases, id: \.self) { tool in
+                    Button { editor.tool = tool } label: {
+                        Image(systemName: tool.symbol).font(.system(size: 13, weight: .medium))
+                    }
+                    .buttonStyle(ToolStyle(active: editor.tool == tool))
+                    .help("\(tool.title) (\(tool.key.uppercased()))")
+                }
+            }
+            group {
+                ForEach(AnnotationPalette.keys, id: \.self) { key in
+                    Button { editor.color = key } label: {
+                        Circle().fill(Color(nsColor: AnnotationPalette.color(key)))
+                            .overlay(Circle().strokeBorder(Orbe.filetFort, lineWidth: 1))
+                            .frame(width: Layout.swatch, height: Layout.swatch)
+                    }
+                    .buttonStyle(ToolStyle(active: editor.color == key))
+                    .help(AnnotationPalette.name(key))
+                }
+            }
+            group {
+                ForEach(1...3, id: \.self) { weight in
+                    Button { editor.weight = weight } label: {
+                        Capsule().frame(width: Layout.swatch, height: AnnotationPalette.lineWidth(weight) / 2)
+                    }
+                    .buttonStyle(ToolStyle(active: editor.weight == weight))
+                    .help(["Fin", "Moyen", "Épais"][weight - 1])
+                }
+            }
+            group {
+                Button { editor.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .buttonStyle(ToolStyle(active: false))
+                    .disabled(!editor.canUndo)
+                    .help("Annuler (⌘Z)")
+                Button { editor.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                    .buttonStyle(ToolStyle(active: false))
+                    .disabled(!editor.canRedo)
+                    .help("Rétablir (⇧⌘Z)")
+            }
+            if stretched { Spacer(minLength: 0) }
+            Button("Revenir à l'original") { editor.clearAll() }
+                .buttonStyle(OrbeButtonStyle(variante: .discret, compact: true))
+                .disabled(!editor.hasEdits)
+                .fixedSize()
+        }
+    }
+
+    /// A row of buttons in a thin frame, like Orbe's segmented group.
+    private func group<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: Orbe.Space.s1) { content() }
+            .padding(3)
+            .overlay(RoundedRectangle(cornerRadius: Orbe.Rayon.s).strokeBorder(Orbe.filetFort, lineWidth: 1))
     }
 }
 
-private final class PreviewImageView: NSImageView, NSDraggingSource {
-    var fileURLs: [URL] = []
-    private var mouseDownEvent: NSEvent?
+/// A square toolbar button, veiled in accent when it is the current choice.
+private struct ToolStyle: ButtonStyle {
+    let active: Bool
 
-    /// No intrinsic size: the image follows the window, not the other way round.
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    func makeBody(configuration: Configuration) -> some View {
+        ToolBody(configuration: configuration, active: active)
     }
+}
 
-    override func mouseDown(with event: NSEvent) {
-        mouseDownEvent = event
-    }
+private struct ToolBody: View {
+    let configuration: ButtonStyle.Configuration
+    let active: Bool
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
 
-    override func mouseUp(with event: NSEvent) {
-        mouseDownEvent = nil
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let down = mouseDownEvent, !fileURLs.isEmpty else { return }
-        mouseDownEvent = nil
-        let point = convert(down.locationInWindow, from: nil)
-        let size = dragSize()
-        let items = fileURLs.enumerated().map { index, url -> NSDraggingItem in
-            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-            let offset = CGFloat(index) * Orbe.Space.s3
-            let frame = NSRect(x: point.x - size.width / 2 + offset, y: point.y - size.height / 2 - offset,
-                               width: size.width, height: size.height)
-            item.setDraggingFrame(frame, contents: image)
-            return item
-        }
-        beginDraggingSession(with: items, event: down, source: self)
-    }
-
-    private func dragSize() -> NSSize {
-        guard let image, image.size.width > 0, image.size.height > 0 else {
-            return NSSize(width: Layout.dragImage, height: Layout.dragImage)
-        }
-        let ratio = min(Layout.dragImage / image.size.width, Layout.dragImage / image.size.height, 1)
-        return NSSize(width: image.size.width * ratio, height: image.size.height * ratio)
-    }
-
-    /// Copy only: a move to the Finder would take the file out of the gallery.
-    func draggingSession(_ session: NSDraggingSession,
-                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        .copy
+    var body: some View {
+        configuration.label
+            .foregroundStyle(active ? Orbe.accent : (hover ? Orbe.texte : Orbe.texte2))
+            .frame(width: Layout.tool, height: Layout.tool - Orbe.Space.s2)
+            .background(active ? Orbe.accent.opacity(Orbe.Etat.actif) : (hover ? Orbe.surfaceHaute : .clear),
+                        in: RoundedRectangle(cornerRadius: Orbe.Rayon.xs))
+            .overlay(RoundedRectangle(cornerRadius: Orbe.Rayon.xs)
+                .strokeBorder(active ? Orbe.accent.opacity(Orbe.Etat.haloBordure) : .clear, lineWidth: 1))
+            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: Orbe.Rayon.xs))
+            .onHover { hover = $0 }
+            .animation(Orbe.animation(Orbe.Duree.rapide), value: hover)
     }
 }

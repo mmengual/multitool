@@ -84,6 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // capture and opens the window on it. Both work with the module off.
         if args.contains("--captures") { CaptureWindowController.shared.show() }
         if args.contains("--capture-full") { ScreenshotModule.shared.captureFullScreen() }
+        // `--annotate-demo` adds a plain capture made for the test, annotates it with
+        // one shape of each kind and opens the window on it. Delete it afterwards.
+        if args.contains("--annotate-demo") { CaptureWindowController.shared.showAnnotationDemo() }
         if args.contains("--monitor") { MonitorWindowController.shared.show() }
         // `--monitor-startup`: same, on the Démarrage tab.
         if args.contains("--monitor-startup") {

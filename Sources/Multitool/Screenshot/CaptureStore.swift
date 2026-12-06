@@ -41,10 +41,18 @@ final class CaptureStore: ObservableObject {
     /// Set when the whole index was unreadable: pins are lost, so nothing is
     /// deleted by age or size until the next launch.
     private var pruneSuspended = false
+    /// The pending flatten of each annotated capture. A newer edit or a deletion
+    /// changes the token, and the outdated render is dropped.
+    private var renders: [UUID: (token: Int, task: Task<Void, Never>)] = [:]
+    private var renderToken = 0
 
     private nonisolated static let thumbnailName = "thumb.png"
-    /// Files of a capture folder that are not the capture itself (edits.json: lot 2).
-    private nonisolated static let sideFiles: Set<String> = [thumbnailName, "edits.json"]
+    private nonisolated static let editsName = "edits.json"
+    /// Holds the flattened file under the capture's name: a subfolder, so it is
+    /// never taken for the original.
+    private nonisolated static let renderedName = "rendered"
+    /// Entries of a capture folder that are not the capture itself.
+    private nonisolated static let sideFiles: Set<String> = [thumbnailName, editsName, renderedName]
     private nonisolated static let thumbnailMaxPixels = 320
 
     private init() {
@@ -147,6 +155,11 @@ final class CaptureStore: ObservableObject {
     }
 
     private nonisolated static func writeThumbnail(from png: Data, to url: URL) throws {
+        try thumbnailPNG(from: png).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private nonisolated static func thumbnailPNG(from png: Data) throws -> Data {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: thumbnailMaxPixels,
@@ -155,16 +168,20 @@ final class CaptureStore: ObservableObject {
         guard let source = CGImageSourceCreateWithData(png as CFData, nil),
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { throw CaptureError.failed("thumbnail failed") }
-        try encodePNG(thumbnail, properties: [:]).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return try encodePNG(thumbnail, properties: [:])
     }
 
+    /// Subfolders included: the flattened file counts too.
     private nonisolated static func folderSize(_ folder: URL) -> Int64 {
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        return files.reduce(Int64(0)) { total, url in
-            total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey]
+        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys)
+        else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in files {
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.isRegularFile == true { total += Int64(values?.fileSize ?? 0) }
         }
+        return total
     }
 
     // MARK: Editing
@@ -215,7 +232,10 @@ final class CaptureStore: ObservableObject {
     }
 
     private func removeFolders(_ ids: Set<UUID>) {
-        for id in ids { try? FileManager.default.removeItem(at: folderURL(id)) }
+        for id in ids {
+            cancelRender(id)
+            try? FileManager.default.removeItem(at: folderURL(id))
+        }
     }
 
     // MARK: Persistence
@@ -256,8 +276,12 @@ final class CaptureStore: ObservableObject {
 
         var result: [CaptureItem] = []
         var changed = false
-        for item in indexed {
+        for var item in indexed {
             if folders[item.id] != nil, fm.fileExists(atPath: fileURL(for: item).path) {
+                if Self.removeOrphanRender(in: folderURL(item.id)) {
+                    item.byteSize = Self.folderSize(folderURL(item.id))
+                    changed = true
+                }
                 result.append(item)
                 folders[item.id] = nil
             } else {
@@ -305,12 +329,27 @@ final class CaptureStore: ObservableObject {
         case unreadable(String)
     }
 
+    /// A flattened file without its edits.json: what an interrupted revert leaves.
+    private static func removeOrphanRender(in folder: URL) -> Bool {
+        let fm = FileManager.default
+        let rendered = folder.appendingPathComponent(renderedName, isDirectory: true)
+        guard fm.fileExists(atPath: rendered.path),
+              !fm.fileExists(atPath: folder.appendingPathComponent(editsName).path) else { return false }
+        try? fm.removeItem(at: rendered)
+        return true
+    }
+
     /// Rebuilds the entry of a folder the index doesn't know. The capture file
-    /// is the first PNG by name, else the first other file by name.
+    /// is the first PNG by name, else the first other file by name, never in a subfolder.
     private static func recover(id: UUID, folder: URL) -> Recovery {
         let fm = FileManager.default
+        _ = removeOrphanRender(in: folder)
         let candidates = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
-            .filter { !sideFiles.contains($0) && !$0.hasPrefix(".") }
+            .filter { name in
+                var isDirectory: ObjCBool = false
+                fm.fileExists(atPath: folder.appendingPathComponent(name).path, isDirectory: &isDirectory)
+                return !sideFiles.contains(name) && !name.hasPrefix(".") && !isDirectory.boolValue
+            }
             .sorted()
         guard let name = candidates.first(where: { $0.lowercased().hasSuffix(".png") }) ?? candidates.first
         else { return .noCaptureFile }
@@ -351,5 +390,170 @@ final class CaptureStore: ObservableObject {
         } catch {
             Log.screenshot.error("index save failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+}
+
+// MARK: - Annotations
+
+extension CaptureStore {
+    private func editsURL(_ id: UUID) -> URL {
+        folderURL(id).appendingPathComponent(Self.editsName)
+    }
+
+    private func renderedFolderURL(_ id: UUID) -> URL {
+        folderURL(id).appendingPathComponent(Self.renderedName, isDirectory: true)
+    }
+
+    private func renderedURL(for item: CaptureItem) -> URL {
+        renderedFolderURL(item.id).appendingPathComponent(item.fileName)
+    }
+
+    /// Empty when no edits.json, or when it can't be read.
+    func edits(for item: CaptureItem) -> CaptureEdits {
+        guard let data = try? Data(contentsOf: editsURL(item.id)) else { return CaptureEdits() }
+        do {
+            return try JSONDecoder().decode(CaptureEdits.self, from: data)
+        } catch {
+            Log.screenshot.error("edits unreadable: \(error.localizedDescription, privacy: .public)")
+            return CaptureEdits()
+        }
+    }
+
+    /// Writes edits.json now, then flattens and refreshes the thumbnail off the main thread.
+    /// Empty edits remove edits.json and rendered/: the capture is its original again.
+    func setEdits(_ edits: CaptureEdits, for item: CaptureItem) {
+        guard let current = items.first(where: { $0.id == item.id }) else { return }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: folderURL(item.id).path) else { return }
+        if edits.isEmpty {
+            try? fm.removeItem(at: editsURL(item.id))
+            try? fm.removeItem(at: renderedFolderURL(item.id))
+        } else {
+            do {
+                let url = editsURL(item.id)
+                try JSONEncoder().encode(edits).write(to: url, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            } catch {
+                Log.screenshot.error("edits save failed: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+        scheduleRender(current, edits: edits)
+    }
+
+    /// Waits for the pending flatten of this capture, if any, without its delay.
+    func flush(_ item: CaptureItem) async {
+        while let pending = renders[item.id] {
+            // Cancelling ends the wait: the render starts at once.
+            pending.task.cancel()
+            await pending.task.value
+            if renders[item.id]?.token == pending.token { renders[item.id] = nil }
+        }
+    }
+
+    /// The file to copy, drag or export: the flattened file when the capture has
+    /// annotations, else the original. Never a missing or outdated file: it is
+    /// rendered here when needed, and the original is the fallback.
+    func exportURL(for item: CaptureItem) -> URL {
+        let original = fileURL(for: item)
+        let editsFile = editsURL(item.id)
+        guard FileManager.default.fileExists(atPath: editsFile.path) else { return original }
+        let rendered = renderedURL(for: item)
+        if let renderedDate = Self.modificationDate(rendered), let editsDate = Self.modificationDate(editsFile),
+           renderedDate >= editsDate {
+            return rendered
+        }
+        do {
+            let files = try Self.render(original: original, scale: item.scale, edits: edits(for: item))
+            guard storeRender(item.id, files) else { return original }
+            return rendered
+        } catch {
+            Log.screenshot.error("flatten failed, original handed out: \(error.localizedDescription, privacy: .public)")
+            return original
+        }
+    }
+
+    // MARK: Rendering
+
+    /// Several edits within 0.3 s give one render.
+    private func scheduleRender(_ item: CaptureItem, edits: CaptureEdits) {
+        // Woken up, the previous render sees its token is outdated and stops.
+        renders[item.id]?.task.cancel()
+        renderToken += 1
+        let token = renderToken
+        let id = item.id
+        let original = fileURL(for: item)
+        let scale = item.scale
+        let task = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, self.renders[id]?.token == token else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try Self.render(original: original, scale: scale, edits: edits) }
+            }.value
+            guard self.renders[id]?.token == token else { return }
+            self.renders[id] = nil
+            switch result {
+            case .success(let files): _ = self.storeRender(id, files)
+            case .failure(let error):
+                Log.screenshot.error("flatten failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        renders[id] = (token, task)
+    }
+
+    private func cancelRender(_ id: UUID) {
+        renders[id]?.task.cancel()
+        renders[id] = nil
+    }
+
+    /// The flattened PNG (nil for empty edits) and the thumbnail.
+    private nonisolated static func render(original: URL, scale: Double,
+                                           edits: CaptureEdits) throws -> (png: Data?, thumbnail: Data) {
+        guard let data = FileManager.default.contents(atPath: original.path)
+        else { throw CaptureError.failed("original unreadable") }
+        if edits.isEmpty { return (nil, try thumbnailPNG(from: data)) }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let flat = AnnotationRenderer.flatten(image, scale: scale, edits: edits)
+        else { throw CaptureError.failed("flatten failed") }
+        let dpi = 72 * scale
+        let png = try encodePNG(flat, properties: [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi])
+        return (png, try thumbnailPNG(from: png))
+    }
+
+    /// Writes a render if the capture is still there, without ever recreating
+    /// its folder, then updates its size.
+    private func storeRender(_ id: UUID, _ files: (png: Data?, thumbnail: Data)) -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        let item = items[index]
+        let fm = FileManager.default
+        let folder = folderURL(id)
+        guard fm.fileExists(atPath: folder.path) else { return false }
+        do {
+            if let png = files.png {
+                let renderedFolder = renderedFolderURL(id)
+                if !fm.fileExists(atPath: renderedFolder.path) {
+                    try fm.createDirectory(at: renderedFolder, withIntermediateDirectories: false,
+                                           attributes: [.posixPermissions: 0o700])
+                }
+                let url = renderedURL(for: item)
+                try png.write(to: url, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+            let thumbnail = thumbnailURL(for: item)
+            try files.thumbnail.write(to: thumbnail, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: thumbnail.path)
+        } catch {
+            Log.screenshot.error("render write failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+        // Replacing the element tells the window to drop its cached thumbnail.
+        items[index].byteSize = Self.folderSize(folder)
+        scheduleSave()
+        return true
+    }
+
+    private nonisolated static func modificationDate(_ url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 }

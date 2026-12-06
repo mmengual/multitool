@@ -31,8 +31,9 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Out of sight for a capture, without `windowClosed`: the Dock icon would
-    /// leave and come back at each capture of a series.
+    /// leave and come back at each capture of a series. The annotation history stays.
     func hide() {
+        model.editor.commitText()
         window?.orderOut(nil)
     }
 
@@ -70,7 +71,43 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         removeKeyMonitor()
+        // The text being typed is kept, the undo history starts over.
+        model.editor.reset()
         DockPresence.windowClosed(.captures)
+    }
+
+    /// `--annotate-demo`: a plain capture made for the test, never one of the
+    /// user's, with one shape of each kind, and the window on it.
+    func showAnnotationDemo() {
+        Task {
+            let store = CaptureStore.shared
+            guard let image = Self.demoImage(width: 1600, height: 1000),
+                  let item = await store.add(image: image, scale: 2) else { return }
+            func shape(_ shape: Annotation.Shape, _ start: CGPoint, _ end: CGPoint, _ color: String,
+                       _ weight: Int, _ text: String? = nil) -> Annotation {
+                Annotation(id: UUID(), shape: shape, start: start, end: end, color: color, weight: weight, text: text)
+            }
+            let edits = CaptureEdits(annotations: [
+                shape(.rectangle, CGPoint(x: 60, y: 60), CGPoint(x: 320, y: 220), "red", 2),
+                shape(.ellipse, CGPoint(x: 380, y: 70), CGPoint(x: 700, y: 230), "blue", 3),
+                shape(.arrow, CGPoint(x: 120, y: 440), CGPoint(x: 400, y: 280), "green", 2),
+                shape(.text, CGPoint(x: 460, y: 300), .zero, "black", 2, "Démo annotée\nà l'endroit"),
+            ])
+            store.setEdits(edits, for: item)
+            Log.screenshot.info("annotate demo: capture \(item.id.uuidString, privacy: .public)")
+            show(selecting: item.id)
+        }
+    }
+
+    /// A plain white image, made in memory.
+    private static func demoImage(width: Int, height: Int) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.setFillColor(AnnotationPalette.color("white").cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     // MARK: Keyboard
@@ -92,17 +129,31 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
 
     /// Returns true when the key was handled here.
     private func handle(_ event: NSEvent) -> Bool {
+        let editor = model.editor
+        // While a text is typed, every key goes to its field: ↩, ⇧↩, esc, ⌘C, ⌘V, ⌘A, ⌘Z.
+        if editor.isEditingText { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let cmd = flags.contains(.command)
+        // ⇧ and caps lock don't count.
+        let plain = flags.isDisjoint(with: [.command, .control, .option])
         switch event.keyCode {
         case 125: model.move(1, extending: flags.contains(.shift)); return true    // ↓
         case 126: model.move(-1, extending: flags.contains(.shift)); return true   // ↑
-        case 53: close(); return true                                              // ⎋
+        case 53:                                                                   // ⎋
+            if editor.selectedID != nil { editor.selectedID = nil } else { close() }
+            return true
         case 51 where cmd: model.deleteSelection(); return true                    // ⌘⌫
+        case 51 where plain, 117 where plain: editor.deleteSelected(); return true // ⌫ ⌦
         default: break
         }
-        guard cmd, let chars = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        if plain, let tool = AnnotationTool(key: chars) {
+            editor.tool = tool
+            return true
+        }
+        guard cmd else { return false }
         switch chars {
+        case "z": if flags.contains(.shift) { editor.redo() } else { editor.undo() }
         case "c": model.copySelectionAndClose()
         case "s": model.saveSelection()
         case "p": model.togglePinSelection()
@@ -123,6 +174,10 @@ final class CaptureWindowModel: ObservableObject {
     @Published private(set) var items: [CaptureItem] = []
     /// The full image of the selected capture, decoded off the main thread.
     @Published private(set) var preview: NSImage?
+    /// false while the thumbnail stands in for the full image.
+    @Published private(set) var previewIsFinal = false
+    /// The annotations of the single selected capture.
+    let editor = AnnotationEditor()
     /// The capture the arrows move from, and the end a ⇧ extension starts from.
     private(set) var cursor: UUID?
     private var anchor: UUID?
@@ -142,6 +197,11 @@ final class CaptureWindowModel: ObservableObject {
     }
 
     private func storeChanged(_ items: [CaptureItem]) {
+        // A replaced element was rendered again: its cached thumbnail is outdated.
+        let old = Dictionary(self.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for item in items where old[item.id].map({ $0 != item }) ?? false {
+            thumbnails.removeObject(forKey: item.id as NSUUID)
+        }
         self.items = items
         let ids = Set(items.map(\.id))
         if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
@@ -181,7 +241,8 @@ final class CaptureWindowModel: ObservableObject {
 
     var selectedItems: [CaptureItem] { items.filter { selection.contains($0.id) } }
 
-    func fileURL(for item: CaptureItem) -> URL { store.fileURL(for: item) }
+    /// The annotated file when there is one, else the original.
+    func exportURL(for item: CaptureItem) -> URL { store.exportURL(for: item) }
 
     func thumbnail(for item: CaptureItem) -> NSImage? {
         let key = item.id as NSUUID
@@ -201,6 +262,8 @@ final class CaptureWindowModel: ObservableObject {
         } else if selection.isEmpty, let newest = items.first {
             selectOnly(newest.id)
         }
+        // After a close, the selection is the same but the editor was reset.
+        editor.load(selection.count == 1 ? selectedItems.first : nil)
     }
 
     /// A click in the grid: the grid already applied ⌘ and ⇧.
@@ -242,13 +305,23 @@ final class CaptureWindowModel: ObservableObject {
     // MARK: Actions
 
     /// 1 capture: PNG and TIFF data plus the file URL. Several: the file URLs.
+    /// The annotated files, once their pending render is written.
     func copySelectionAndClose() {
+        editor.commitText()
         let chosen = selectedItems
         guard !chosen.isEmpty else { return }
+        Task {
+            for item in chosen { await store.flush(item) }
+            copy(chosen)
+            onClose()
+        }
+    }
+
+    private func copy(_ chosen: [CaptureItem]) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if chosen.count == 1 {
-            let url = store.fileURL(for: chosen[0])
+            let url = store.exportURL(for: chosen[0])
             let entry = NSPasteboardItem()
             if let png = try? Data(contentsOf: url) {
                 entry.setData(png, forType: .png)
@@ -259,13 +332,13 @@ final class CaptureWindowModel: ObservableObject {
             entry.setString(url.absoluteString, forType: .fileURL)
             pasteboard.writeObjects([entry])
         } else {
-            pasteboard.writeObjects(chosen.map { store.fileURL(for: $0) as NSURL })
+            pasteboard.writeObjects(chosen.map { store.exportURL(for: $0) as NSURL })
         }
-        onClose()
     }
 
     /// 1 capture: a save panel. Several: a folder to save them in.
     func saveSelection() {
+        editor.commitText()
         let chosen = selectedItems
         guard let window, window.attachedSheet == nil, !chosen.isEmpty else { return }
         if chosen.count == 1 {
@@ -294,13 +367,16 @@ final class CaptureWindowModel: ObservableObject {
 
     /// Copies the files, never over an existing one: " 2", " 3" are added instead.
     private func export(_ chosen: [CaptureItem], to folder: URL, name: String?) {
-        for item in chosen {
-            let destination = Self.freeURL(folder.appendingPathComponent(name ?? item.fileName))
-            do {
-                try FileManager.default.copyItem(at: store.fileURL(for: item), to: destination)
-            } catch {
-                Log.screenshot.error("export failed: \(error.localizedDescription, privacy: .public)")
-                NSSound.beep()
+        Task {
+            for item in chosen {
+                await store.flush(item)
+                let destination = Self.freeURL(folder.appendingPathComponent(name ?? item.fileName))
+                do {
+                    try FileManager.default.copyItem(at: store.exportURL(for: item), to: destination)
+                } catch {
+                    Log.screenshot.error("export failed: \(error.localizedDescription, privacy: .public)")
+                    NSSound.beep()
+                }
             }
         }
     }
@@ -318,6 +394,7 @@ final class CaptureWindowModel: ObservableObject {
 
     /// No confirmation; the neighbour of the first deleted capture is selected.
     func deleteSelection() {
+        editor.commitText()
         let chosen = selectedItems
         guard let first = items.firstIndex(where: { selection.contains($0.id) }) else { return }
         let remaining = items.filter { !selection.contains($0.id) }
@@ -329,6 +406,7 @@ final class CaptureWindowModel: ObservableObject {
 
     /// Pins them all, or unpins them all when they all are.
     func togglePinSelection() {
+        editor.commitText()
         let chosen = selectedItems
         let pin = chosen.contains { !$0.pinned }
         for item in chosen where item.pinned != pin { store.togglePin(item) }
@@ -336,22 +414,30 @@ final class CaptureWindowModel: ObservableObject {
 
     // MARK: Preview
 
+    /// Also points the editor at the single selected capture: a text being
+    /// typed on the previous one is validated first.
     private func updatePreview() {
         guard selection.count == 1, let item = selectedItems.first else {
+            editor.load(nil)
             previewID = nil
             preview = nil
+            previewIsFinal = false
             return
         }
+        editor.load(item)
         guard item.id != previewID else { return }
         previewID = item.id
         let size = NSSize(width: Double(item.pixelWidth) / item.scale, height: Double(item.pixelHeight) / item.scale)
-        // The thumbnail stands in while the full image decodes.
+        // The thumbnail stands in while the full image decodes. It already
+        // carries the shapes: the canvas draws them on the full image only.
         preview = thumbnail(for: item).map { Self.resized($0, to: size) }
+        previewIsFinal = false
         let url = store.fileURL(for: item)
         Task { [weak self] in
             let image = await Task.detached(priority: .userInitiated) { Self.decode(url) }.value
             guard let self, self.previewID == item.id, let image else { return }
             self.preview = NSImage(cgImage: image, size: size)
+            self.previewIsFinal = true
         }
     }
 

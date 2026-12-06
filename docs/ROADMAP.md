@@ -264,11 +264,14 @@ Décisions du 6 décembre 2026 :
 
 Découpage en 4 lots :
 1. Capture d'image, stockage, fenêtre : écrit, à essayer à l'écran.
-2. Annotations : rectangle, flèche, ellipse, texte.
+2. Annotations : rectangle, flèche, ellipse, texte : écrit, à essayer à l'écran. 6 couleurs,
+   3 épaisseurs, sélection, déplacement, redimensionnement, annuler et rétablir. Les formes
+   vivent dans `edits.json`, l'image aplatie dans `rendered/`, l'original n'est jamais modifié.
 3. Enregistrement animé, lecture, export.
 4. Montage : coupes, images par seconde, vitesse.
 
 Cadrage détaillé du lot 1 : [docs/screenshot-lot1-brief.md](screenshot-lot1-brief.md).
+Cadrage détaillé du lot 2 : [docs/screenshot-lot2-brief.md](screenshot-lot2-brief.md).
 
 Questions ouvertes :
 - Qualité du GIF produit par l'encodeur de macOS, à juger sur un vrai enregistrement.

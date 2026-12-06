@@ -310,4 +310,8 @@ Elles l'emportent sur les sections 3.1 à 3.6 quand elles les contredisent.
 
 ## 7. Mineurs notés, sans correction
 
-_à compléter pendant le lot_
+- La fenêtre voit qu'une capture a été rendue de nouveau parce que son `byteSize` change.
+  Si 2 rendus successifs pèsent exactement le même nombre d'octets, la vignette en cache
+  reste l'ancienne jusqu'au rendu suivant.
+- Un arrêt de l'app pendant les 0,3 s d'attente laisse `thumb.png` sans la dernière
+  retouche. Le prochain `exportURL` (copie, glisser, export) refait le rendu et la vignette.

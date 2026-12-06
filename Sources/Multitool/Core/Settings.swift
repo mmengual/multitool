@@ -114,6 +114,18 @@ final class Settings: ObservableObject {
     @Published var screenshotMaxGigabytes: Int = 2 {
         didSet { defaults.set(screenshotMaxGigabytes, forKey: "screenshot.maxGigabytes") }
     }
+    /// Annotation tool, color and weight last chosen in the captures window.
+    /// The arrow first: annotating is the expected move after a capture.
+    @Published var screenshotTool: String = "arrow" {
+        didSet { defaults.set(screenshotTool, forKey: "screenshot.tool") }
+    }
+    @Published var screenshotAnnotationColor: String = "red" {
+        didSet { defaults.set(screenshotAnnotationColor, forKey: "screenshot.annotationColor") }
+    }
+    /// 1 to 3.
+    @Published var screenshotAnnotationWeight: Int = 2 {
+        didSet { defaults.set(screenshotAnnotationWeight, forKey: "screenshot.annotationWeight") }
+    }
 
     // Measured from the key's release: a bounce lands within a few tens of ms of it.
     static let thresholdRange: ClosedRange<Int> = 10...100
@@ -172,6 +184,11 @@ final class Settings: ObservableObject {
         }
         if let v = defaults.object(forKey: "screenshot.retentionDays") as? Int { screenshotRetentionDays = max(0, v) }
         if let v = defaults.object(forKey: "screenshot.maxGigabytes") as? Int { screenshotMaxGigabytes = max(0, v) }
+        if let v = defaults.string(forKey: "screenshot.tool") { screenshotTool = v }
+        if let v = defaults.string(forKey: "screenshot.annotationColor") { screenshotAnnotationColor = v }
+        if let v = defaults.object(forKey: "screenshot.annotationWeight") as? Int {
+            screenshotAnnotationWeight = min(max(v, 1), 3)
+        }
     }
 
     private func saveCodable<T: Encodable>(_ value: T, forKey key: String) {
