@@ -435,7 +435,27 @@ Le lot touche 13 fichiers : il est réalisé en 2 passes qui se suivent.
 
 ## 7. Mineurs notés, sans correction
 
-(à remplir après la relecture indépendante)
+Relevés par les 2 relectures indépendantes (enregistrement, puis lecture et export).
+
+- La première image peut être sautée si l'écrivain n'est pas prêt : le début du fichier
+  est alors vide jusqu'à l'image suivante.
+- Dans le cas réduit à 3840 × 2160, l'arrondi au nombre pair peut laisser une bande noire
+  d'1 pixel.
+- `add(movie:)` qui échoue sur le déplacement laisse un dossier avec `thumb.png` seul,
+  retiré au chargement suivant.
+- Un second processus Multitool (binaire de développement lancé pendant que l'app
+  installée enregistre) vide le `.recording/` partagé. Possible en développement seulement.
+- `--record-demo` passe hors du module : le clic sur l'icône n'arrête pas la démo.
+- La progression de l'export GIF affiche 100 % avant la phase la plus lourde
+  (`CGImageDestinationFinalize`), et « Annuler » n'agit qu'à la fin de cette phase.
+- Le panneau calcule le budget avec les valeurs de l'index, `writeGIF` avec celles du
+  fichier : une largeur proposée peut être refusée à l'écriture, par un bip.
+- Durée inconnue : le GIF est grisé avec le message « trop long ou trop grand ».
+- Les images vidéo (Rec. 709) sont lues comme du sRGB : léger écart de couleur dans le GIF.
+- Pendant un export GIF, `⌘S` sur une image fait un bip.
+- Les courses à la coupure du module pendant le départ, une panne d'écriture pendant le
+  départ et l'arrêt automatique à 10 minutes sont corrigés ou écrits, mais pas essayés :
+  il faudrait provoquer la course ou la panne.
 
 ## 8. Mesures et décisions prises pendant la réalisation
 

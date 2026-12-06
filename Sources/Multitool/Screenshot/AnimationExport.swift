@@ -42,6 +42,12 @@ enum AnimationExporter {
         max(1, Int((duration / gifFrameStep - 1e-6).rounded(.up)))
     }
 
+    /// true up to `gifMaximumDuration`, with half a second more: a recording
+    /// stopped at 60 s lasts a few hundredths longer, and shows as "1:00".
+    static func gifDurationAllowed(_ duration: Double) -> Bool {
+        duration.isFinite && duration < gifMaximumDuration + 0.5
+    }
+
     /// true when the GIF of this animation at this width stays within `gifPixelBudget`.
     static func gifFitsBudget(pixelWidth: Int, pixelHeight: Int, scale: Double, duration: Double,
                               options: GIFOptions) -> Bool {
@@ -80,13 +86,18 @@ enum AnimationExporter {
         return Int64(estimate.rounded())
     }
 
-    /// Writes to a temporary file next to `destination`, then moves it there. Removes it when cancelled.
+    /// Writes to a temporary file in a folder of the destination's volume, then
+    /// moves it to `destination`. Removes it when cancelled. Throws beyond
+    /// `gifMaximumDuration` or `gifPixelBudget`.
     static func writeGIF(movie: URL, scale: Double, options: GIFOptions, to destination: URL,
                          progress: @escaping @Sendable (Double) -> Void) async throws {
         let source = try await MovieSource.load(movie)
         let size = gifPixelSize(pixelWidth: source.pixelWidth, pixelHeight: source.pixelHeight,
                                 scale: scale, options: options)
         let count = gifFrameCount(duration: source.duration)
+        guard gifDurationAllowed(source.duration) else {
+            throw CaptureError.failed("GIF over the maximum duration: \(source.duration) s")
+        }
         guard Double(size.width) * Double(size.height) * Double(count) <= Double(gifPixelBudget) else {
             throw CaptureError.failed("GIF over the pixel budget: \(Int(size.width))×\(Int(size.height)) px, \(count) images")
         }

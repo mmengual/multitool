@@ -451,26 +451,38 @@ final class CaptureWindowModel: ObservableObject {
         choice.onFormatChange = { [weak panel] format in
             guard let panel else { return }
             panel.allowedContentTypes = [format.contentType]
-            let name = (panel.nameFieldStringValue as NSString).deletingPathExtension
-            panel.nameFieldStringValue = name + "." + format.fileExtension
+            panel.nameFieldStringValue = Self.withoutMovieExtension(panel.nameFieldStringValue)
+                + "." + format.fileExtension
         }
         panel.beginSheetModal(for: window) { [weak self] response in
             choice.stop()
             guard response == .OK, let url = panel.url else { return }
             choice.remember()
-            self?.exportAnimation(item, movie: movie, format: choice.format, options: choice.gif, to: url)
+            self?.exportAnimation(item, movie: movie, choice: choice, to: url)
         }
     }
 
+    /// Only ".mp4" or ".gif" goes, whatever the case: "demo.v2" and "… 15.17.32" keep their end.
+    private static func withoutMovieExtension(_ name: String) -> String {
+        let suffix = (name as NSString).pathExtension.lowercased()
+        let known = AnimationFormat.allCases.map(\.fileExtension)
+        return known.contains(suffix) ? (name as NSString).deletingPathExtension : name
+    }
+
     /// Writes the name confirmed by the panel, which already asked before replacing.
-    private func exportAnimation(_ item: CaptureItem, movie: URL, format: AnimationFormat, options: GIFOptions,
-                                 to url: URL) {
-        guard format == .gif else {
-            do {
-                try AnimationExporter.copyMovie(movie, to: url)
-            } catch {
-                Log.screenshot.error("export failed: \(error.localizedDescription, privacy: .public)")
-                NSSound.beep()
+    private func exportAnimation(_ item: CaptureItem, movie: URL, choice: AnimationExportChoice, to url: URL) {
+        let options = choice.gif
+        guard choice.format == .gif else {
+            // Up to 600 MB, maybe to another volume: off the main actor.
+            Task {
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try AnimationExporter.copyMovie(movie, to: url)
+                    }.value
+                } catch {
+                    Log.screenshot.error("export failed: \(error.localizedDescription, privacy: .public)")
+                    NSSound.beep()
+                }
             }
             return
         }
@@ -486,6 +498,9 @@ final class CaptureWindowModel: ObservableObject {
         // Closing the window doesn't stop it: the model outlives the window.
         exportTask = Task { [weak self] in
             do {
+                // A cancelled estimate ends its encoding first: 2 encoders at once would double the peak.
+                await choice.finish()
+                try Task.checkCancellation()
                 try await AnimationExporter.writeGIF(movie: movie, scale: item.scale, options: options, to: url,
                                                      progress: report)
                 Log.screenshot.info("GIF export done")
@@ -594,7 +609,13 @@ final class CaptureWindowModel: ObservableObject {
             previewID = nil
             preview = nil
             previewIsFinal = false
-            loadPlayer(for: animation)
+            // Window closed: no player plays unseen. `prepare(selecting:)` makes it on opening.
+            // A miniaturized window comes back without `prepare`: it keeps its player.
+            if let window, window.isVisible || window.isMiniaturized {
+                loadPlayer(for: animation)
+            } else {
+                releasePlayer()
+            }
             return
         }
         releasePlayer()

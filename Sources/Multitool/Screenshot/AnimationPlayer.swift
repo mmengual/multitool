@@ -63,6 +63,9 @@ final class AnimationExportChoice: ObservableObject {
     private let scale: Double
     private var estimates: [Double: Int64] = [:]
     private var estimate: Task<Void, Never>?
+    /// Every estimate started, cancelled ones included: a cancelled one ends its
+    /// current encoding first, and the export waits for it.
+    private var startedEstimates: [Task<Void, Never>] = []
 
     init(item: CaptureItem, movie: URL) {
         let settings = Settings.shared
@@ -70,8 +73,8 @@ final class AnimationExportChoice: ObservableObject {
         pixelWidth = item.pixelWidth
         pixelHeight = item.pixelHeight
         scale = item.scale
-        // A duration shown as "1:00" still makes a GIF. Unknown: not offered.
-        let tooLong = item.duration.map { $0 >= AnimationExporter.gifMaximumDuration + 0.5 } ?? false
+        // Unknown duration: not offered.
+        let tooLong = item.duration.map { !AnimationExporter.gifDurationAllowed($0) } ?? false
         gifWidths = item.duration.map { duration in
             AnimationExporter.gifWidthFractions.filter {
                 AnimationExporter.gifFitsBudget(pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
@@ -96,17 +99,28 @@ final class AnimationExportChoice: ObservableObject {
         return "\(Int(size.width)) × \(Int(size.height)) px"
     }
 
-    /// The choice confirmed by the panel, kept for the next export.
+    /// The choice confirmed by the panel, kept for the next export. Only what
+    /// the user could choose: a greyed GIF leaves the saved format alone.
     func remember() {
+        guard gifAllowed else { return }
         let settings = Settings.shared
         settings.screenshotAnimationFormat = format
-        settings.screenshotGIFWidth = gif.widthFraction
+        if format == .gif { settings.screenshotGIFWidth = gif.widthFraction }
     }
 
     /// The panel closed: an estimate still running is dropped.
     func stop() {
         estimate?.cancel()
         estimate = nil
+    }
+
+    /// `stop()`, then waits until every estimate really ended: an encoding under
+    /// way finishes before it sees the cancel, and would double the GIF export's peak.
+    func finish() async {
+        stop()
+        let tasks = startedEstimates
+        startedEstimates = []
+        for task in tasks { await task.value }
     }
 
     private func refreshWeight() {
@@ -125,7 +139,7 @@ final class AnimationExportChoice: ObservableObject {
             }
             weightText = "calcul…"
             let movie = movie, scale = scale
-            estimate = Task { [weak self] in
+            let task = Task { [weak self] in
                 let bytes = try? await AnimationExporter.estimateGIFBytes(movie: movie, scale: scale, options: options)
                 // An estimate overtaken by a newer choice is dropped.
                 guard let self, !Task.isCancelled, self.format == .gif, self.gif == options else { return }
@@ -136,6 +150,8 @@ final class AnimationExportChoice: ObservableObject {
                     self.weightText = "inconnu"
                 }
             }
+            estimate = task
+            startedEstimates.append(task)
         }
     }
 }
