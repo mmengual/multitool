@@ -144,10 +144,13 @@ final class ScreenshotModule {
         current.stopping = true
         recording = current
         if recorder.state == .starting {
-            // Marks the cancellation: `record` sees the start fail and cleans up.
-            Task { _ = await recorder.stop() }
+            // Synchronous: a resumption already queued sees it before the state
+            // turns to recording. `record` then releases the guard, the file is removed.
+            recorder.cancelStart()
             return
         }
+        // Every other state ends through `finishRecording`: the guard is
+        // released, the movie is added or removed, never left in .recording/.
         Task { await finishRecording(current) }
     }
 
@@ -158,6 +161,7 @@ final class ScreenshotModule {
         busy = true
         let (wasVisible, _) = hideWindow()
         let screen = CaptureEngine.targetScreen()
+        let generation = switchOffs
         selector.onComplete = { [weak self] rect in
             guard let self else { return }
             guard let rect else {
@@ -166,7 +170,7 @@ final class ScreenshotModule {
                 if wasVisible { CaptureWindowController.shared.show() }
                 return
             }
-            Task { await self.record(screen: screen, region: rect, reopen: wasVisible) }
+            Task { await self.record(screen: screen, region: rect, reopen: wasVisible, generation: generation) }
         }
         // Smaller than 32 × 32 points, a recording is a mistake.
         selector.show(on: screen, minimumSize: CGSize(width: 32, height: 32))
@@ -174,8 +178,11 @@ final class ScreenshotModule {
 
     /// The window was hidden before: no window number to exclude, the recorder
     /// leaves every Multitool window out.
-    private func record(screen: NSScreen, region: CGRect, reopen: Bool) async {
-        let generation = switchOffs
+    /// `generation`: the switch-offs counted when the selector opened.
+    private func record(screen: NSScreen, region: CGRect, reopen: Bool, generation: Int) async {
+        // Switched off between the selection and this task: the switch-off
+        // already released the guard, nothing starts.
+        guard switchOffs == generation else { return }
         recording = Recording(reopen: reopen, generation: generation)
         do {
             try await recorder.start(screen: screen, region: region,

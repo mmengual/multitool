@@ -52,8 +52,12 @@ final class CaptureRecorder: NSObject, ObservableObject {
     private var scale: Double = 1
     private var frameWindow: RecordingFrameWindow?
     private var framePlace: (region: CGRect, screen: NSScreen)?
-    /// Set by `stop()` during `starting`: `start` sees it after each await.
+    /// Set by `cancelStart()` during `starting`: `start` sees it after each await.
     private var cancelRequested = false
+    /// A stream or writer failure during `starting`: `start` fails with it.
+    private var startFailure: String?
+    /// The first frame may come before `startCapture` resumes: the frame waits for `.recording`.
+    private var firstFrameArrived = false
     /// `onInterrupted` is called once per recording.
     private var interrupted = false
     private var stopping: Task<RecordedMovie?, Never>?
@@ -70,6 +74,8 @@ final class CaptureRecorder: NSObject, ObservableObject {
         guard state == .idle else { throw CaptureError.failed("a recording is already running") }
         state = .starting
         cancelRequested = false
+        startFailure = nil
+        firstFrameArrived = false
         interrupted = false
         self.destination = destination
         do {
@@ -90,7 +96,7 @@ final class CaptureRecorder: NSObject, ObservableObject {
         case .idle, .finishing:
             return nil
         case .starting:
-            cancelRequested = true
+            cancelStart()
             return nil
         case .recording:
             break
@@ -100,6 +106,13 @@ final class CaptureRecorder: NSObject, ObservableObject {
         let movie = await task.value
         stopping = nil
         return movie
+    }
+
+    /// During `starting`, at once: a resumption of `start` already queued on
+    /// the main actor sees it, and `start` throws `CaptureError.cancelled`
+    /// after removing its file. No effect in other states.
+    func cancelStart() {
+        if state == .starting { cancelRequested = true }
     }
 
     // MARK: Start
@@ -153,10 +166,13 @@ final class CaptureRecorder: NSObject, ObservableObject {
 
         let writer = try MovieWriter(url: destination, width: geometry.width, height: geometry.height,
             onFirstFrame: { [weak self] in
-                Task { @MainActor in self?.showFrame() }
+                Task { @MainActor in
+                    self?.firstFrameArrived = true
+                    self?.showFrame()
+                }
             },
             onFailure: { [weak self] message in
-                Task { @MainActor in self?.interrupt("file writing failed: \(message)") }
+                Task { @MainActor in self?.fail("file writing failed: \(message)") }
             })
         self.writer = writer
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
@@ -176,9 +192,13 @@ final class CaptureRecorder: NSObject, ObservableObject {
 
         let since = Date()
         state = .recording(since: since)
-        limitTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self] _ in
+        if firstFrameArrived { showFrame() }
+        let limit = Timer(timeInterval: Self.maximumDuration, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.interrupt("maximum duration reached") }
         }
+        // Common modes: the limit holds while a menu is open.
+        RunLoop.main.add(limit, forMode: .common)
+        limitTimer = limit
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -190,6 +210,7 @@ final class CaptureRecorder: NSObject, ObservableObject {
 
     private func checkCancel() throws {
         if cancelRequested { throw CaptureError.cancelled }
+        if let startFailure { throw CaptureError.failed(startFailure) }
     }
 
     /// After a failed or cancelled start: no stream survives without its owner.
@@ -211,6 +232,7 @@ final class CaptureRecorder: NSObject, ObservableObject {
     private func finish() async -> RecordedMovie? {
         state = .finishing
         // Taken first, on the host clock like the frames: the last image lasts until the stop.
+        // Frames delivered while the stream stops come after it: the writer keeps them.
         let end = CMClockGetTime(CMClockGetHostTimeClock())
         endWatchers()
         if let stream { try? await stream.stopCapture() }
@@ -229,6 +251,16 @@ final class CaptureRecorder: NSObject, ObservableObject {
         Log.screenshot.info("recording ended: \(info.pixelWidth)×\(info.pixelHeight) px, \(info.duration) s")
         return RecordedMovie(url: url, pixelWidth: info.pixelWidth, pixelHeight: info.pixelHeight,
                              scale: scale, duration: info.duration)
+    }
+
+    /// A stream or writer failure: during `starting`, `start` fails at its next
+    /// check, and `tearDown` cleans up. Later, the owner stops the recording.
+    private func fail(_ reason: String) {
+        if state == .starting {
+            if startFailure == nil { startFailure = reason }
+        } else {
+            interrupt(reason)
+        }
     }
 
     private func interrupt(_ reason: String) {
@@ -299,7 +331,7 @@ final class CaptureRecorder: NSObject, ObservableObject {
 extension CaptureRecorder: SCStreamDelegate {
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         let message = error.localizedDescription
-        Task { @MainActor in self.interrupt("stream stopped: \(message)") }
+        Task { @MainActor in self.fail("stream stopped: \(message)") }
     }
 }
 
@@ -434,8 +466,11 @@ private final class MovieWriter: NSObject, SCStreamOutput, @unchecked Sendable {
                 }
             }
         } else {
-            // Frames ahead of the host clock: they are not on it. The file ends one frame after the last.
-            Log.screenshot.error("recording: frame timestamps not on the host clock")
+            // Frames delivered while the stream stopped: the file ends one frame
+            // after the last. More than 1 s ahead, they are not on the host clock.
+            if (lastTime - end).seconds > 1 {
+                Log.screenshot.error("recording: frame timestamps not on the host clock")
+            }
             endTime = lastTime + CMTime(value: 1, timescale: 30)
         }
         lastBuffer = nil
