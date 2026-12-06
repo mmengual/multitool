@@ -7,9 +7,11 @@ final class RegionSelector: NSObject {
     private var window: SelectorWindow?
     var onComplete: ((CGRect?) -> Void)?
 
-    func show() {
+    /// `screen`: nil = the main screen. A rect smaller than `minimumSize` (points)
+    /// counts as a cancel, so a stray click doesn't produce a capture.
+    func show(on screen: NSScreen? = nil, minimumSize: CGSize = CGSize(width: 40, height: 30)) {
         guard window == nil else { return }
-        let screen = NSScreen.main ?? NSScreen.screens.first!
+        let screen = screen ?? NSScreen.main ?? NSScreen.screens.first!
 
         let w = SelectorWindow(
             contentRect: screen.frame,
@@ -26,6 +28,7 @@ final class RegionSelector: NSObject {
 
         let view = SelectorView(frame: NSRect(origin: .zero, size: screen.frame.size))
         view.targetScreen = screen
+        view.minimumSize = minimumSize
         view.onComplete = { [weak self] rect in
             self?.hide()
             self?.onComplete?(rect)
@@ -52,6 +55,7 @@ private final class SelectorWindow: NSWindow {
 private final class SelectorView: NSView {
     var onComplete: ((CGRect?) -> Void)?
     var targetScreen: NSScreen?
+    var minimumSize = CGSize(width: 40, height: 30)
 
     private var startPoint: NSPoint?
     private var currentPoint: NSPoint?
@@ -84,7 +88,7 @@ private final class SelectorView: NSView {
             width: abs(start.x - end.x),
             height: abs(start.y - end.y)
         )
-        guard local.width >= 40, local.height >= 30, let screen = targetScreen else {
+        guard local.width >= minimumSize.width, local.height >= minimumSize.height, let screen = targetScreen else {
             onComplete?(nil); return
         }
         // Window covers full screen, origin matches the screen's origin in the global

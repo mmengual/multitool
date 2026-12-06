@@ -34,7 +34,7 @@ struct ClipboardPanelView: View {
         .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .tint(Orbe.accent)
-        .onChange(of: model.focusToken) { _ in searchFocused = true }
+        .onChange(of: model.focusToken) { searchFocused = true }
         .onAppear { searchFocused = true }
     }
 
@@ -68,7 +68,7 @@ struct ClipboardPanelView: View {
                 }
                 .padding(Orbe.Space.s3)
             }
-            .onChange(of: model.selectedID) { id in
+            .onChange(of: model.selectedID) { _, id in
                 if let id { withAnimation(Orbe.animation(Orbe.Duree.rapide)) { proxy.scrollTo(id) } }
             }
         }

@@ -8,6 +8,12 @@ struct KeyCombo: Codable, Equatable {
 
     static let defaultClipboard = KeyCombo(keyCode: UInt32(kVK_ANSI_V),
                                            modifiers: UInt32(cmdKey | shiftKey))
+    static let defaultScreenshotFullScreen = KeyCombo(keyCode: UInt32(kVK_ANSI_3),
+                                                      modifiers: UInt32(cmdKey | shiftKey))
+    static let defaultScreenshotRegion = KeyCombo(keyCode: UInt32(kVK_ANSI_4),
+                                                  modifiers: UInt32(cmdKey | shiftKey))
+    static let defaultScreenshotGallery = KeyCombo(keyCode: UInt32(kVK_ANSI_2),
+                                                   modifiers: UInt32(cmdKey | shiftKey))
 
     init(keyCode: UInt32, modifiers: UInt32) {
         self.keyCode = keyCode

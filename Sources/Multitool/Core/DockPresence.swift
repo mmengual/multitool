@@ -2,13 +2,13 @@ import AppKit
 import SwiftUI
 
 /// Multitool lives in the menu bar (`.accessory`: no Dock icon, no menu bar of
-/// its own). While one of its big windows is open (monitor, settings), it acts
+/// its own). While one of its big windows is open (monitor, settings, captures), it acts
 /// as a regular app instead: icon in the Dock and in ⌘Tab, its main menu in the
 /// menu bar, and it takes focus like any app. When the last of these windows
 /// closes, it goes back to `.accessory`.
 @MainActor
 enum DockPresence {
-    enum Window: Hashable { case monitor, settings }
+    enum Window: Hashable { case monitor, settings, captures }
 
     private static var open: Set<Window> = []
 

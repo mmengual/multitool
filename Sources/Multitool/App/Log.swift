@@ -10,4 +10,5 @@ enum Log {
     static let monitor   = Logger(subsystem: subsystem, category: "Monitor")
     static let menuBar   = Logger(subsystem: subsystem, category: "MenuBar")
     static let startup   = Logger(subsystem: subsystem, category: "Startup")
+    static let screenshot = Logger(subsystem: subsystem, category: "Screenshot")
 }

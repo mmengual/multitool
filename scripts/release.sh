@@ -113,7 +113,7 @@ item = (
     f"      <pubDate>{formatdate(usegmt=True)}</pubDate>\n"
     f"      <sparkle:version>{os.environ['BUILD']}</sparkle:version>\n"
     f"      <sparkle:shortVersionString>{os.environ['VERSION']}</sparkle:shortVersionString>\n"
-    "      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>\n"
+    "      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>\n"
     f"      <description><![CDATA[{notes}]]></description>\n"
     f"      <enclosure url=\"{os.environ['ASSET_URL']}\" type=\"application/octet-stream\" "
     f"{os.environ['SIGNATURE_ATTRS'].strip()}/>\n"

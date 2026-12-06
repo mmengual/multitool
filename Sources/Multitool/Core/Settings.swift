@@ -91,6 +91,30 @@ final class Settings: ObservableObject {
         didSet { defaults.set(clipboardExcludedApps, forKey: "clipboard.excludedApps") }
     }
 
+    // MARK: Screenshots
+
+    /// Off by default: an update must not take ⇧⌘3 from the capture tool already in place.
+    @Published var screenshotEnabled: Bool = false {
+        didSet { defaults.set(screenshotEnabled, forKey: "screenshot.enabled") }
+    }
+    @Published var screenshotFullScreenHotKey: KeyCombo? = KeyCombo.defaultScreenshotFullScreen {
+        didSet { saveCodable(screenshotFullScreenHotKey, forKey: "screenshot.fullScreenHotKey") }
+    }
+    @Published var screenshotRegionHotKey: KeyCombo? = KeyCombo.defaultScreenshotRegion {
+        didSet { saveCodable(screenshotRegionHotKey, forKey: "screenshot.regionHotKey") }
+    }
+    @Published var screenshotGalleryHotKey: KeyCombo? = KeyCombo.defaultScreenshotGallery {
+        didSet { saveCodable(screenshotGalleryHotKey, forKey: "screenshot.galleryHotKey") }
+    }
+    /// 0 = keep forever.
+    @Published var screenshotRetentionDays: Int = 30 {
+        didSet { defaults.set(screenshotRetentionDays, forKey: "screenshot.retentionDays") }
+    }
+    /// 0 = no limit.
+    @Published var screenshotMaxGigabytes: Int = 2 {
+        didSet { defaults.set(screenshotMaxGigabytes, forKey: "screenshot.maxGigabytes") }
+    }
+
     // Measured from the key's release: a bounce lands within a few tens of ms of it.
     static let thresholdRange: ClosedRange<Int> = 10...100
     static let defaultExcludedApps = [
@@ -134,6 +158,20 @@ final class Settings: ObservableObject {
         if let v = defaults.object(forKey: "clipboard.captureImages") as? Bool { clipboardCaptureImages = v }
         if let v = defaults.object(forKey: "clipboard.autoPaste") as? Bool { clipboardAutoPaste = v }
         if let v = defaults.object(forKey: "clipboard.excludedApps") as? [String] { clipboardExcludedApps = v }
+
+        if let v = defaults.object(forKey: "screenshot.enabled") as? Bool { screenshotEnabled = v }
+        // A stored `null` means the user cleared the shortcut on purpose.
+        if defaults.object(forKey: "screenshot.fullScreenHotKey") != nil {
+            screenshotFullScreenHotKey = loadCodable(KeyCombo?.self, forKey: "screenshot.fullScreenHotKey") ?? nil
+        }
+        if defaults.object(forKey: "screenshot.regionHotKey") != nil {
+            screenshotRegionHotKey = loadCodable(KeyCombo?.self, forKey: "screenshot.regionHotKey") ?? nil
+        }
+        if defaults.object(forKey: "screenshot.galleryHotKey") != nil {
+            screenshotGalleryHotKey = loadCodable(KeyCombo?.self, forKey: "screenshot.galleryHotKey") ?? nil
+        }
+        if let v = defaults.object(forKey: "screenshot.retentionDays") as? Int { screenshotRetentionDays = max(0, v) }
+        if let v = defaults.object(forKey: "screenshot.maxGigabytes") as? Int { screenshotMaxGigabytes = max(0, v) }
     }
 
     private func saveCodable<T: Encodable>(_ value: T, forKey key: String) {

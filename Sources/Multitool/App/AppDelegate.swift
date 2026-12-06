@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardSwap.shared.start()
         GameDetector.shared.start()
         ClipboardModule.shared.start()
+        ScreenshotModule.shared.start()
         HelperClient.shared.refresh()
         UpdateController.shared.start()
 
@@ -79,6 +80,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openSettings(pane)
         }
         if args.contains("--clipboard") { ClipboardPanelController.shared.show() }
+        // `--captures` opens the captures window, `--capture-full` takes a full screen
+        // capture and opens the window on it. Both work with the module off.
+        if args.contains("--captures") { CaptureWindowController.shared.show() }
+        if args.contains("--capture-full") { ScreenshotModule.shared.captureFullScreen() }
         if args.contains("--monitor") { MonitorWindowController.shared.show() }
         // `--monitor-startup`: same, on the Démarrage tab.
         if args.contains("--monitor-startup") {
@@ -121,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ClipboardModule.shared.stop()
+        ScreenshotModule.shared.stop()
     }
 
     // MARK: - Modules
