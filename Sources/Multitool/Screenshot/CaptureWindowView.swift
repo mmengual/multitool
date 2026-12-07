@@ -370,8 +370,10 @@ private struct CaptureGrid: NSViewRepresentable {
     }
 }
 
-/// An AppKit host for a SwiftUI view that lets clicks through, so the
-/// collection view handles selection and drags itself.
+/// An AppKit host for a SwiftUI view that takes the clicks itself instead of the
+/// SwiftUI view, and hands them up to the collection view, which handles selection
+/// and drags. It must not let them through: the collection view finds the clicked
+/// item by hit-testing the item views, and a click on no view selects nothing.
 private final class PassThroughHost<Content: View>: NSView {
     let host: NSHostingView<Content>
 
@@ -386,7 +388,9 @@ private final class PassThroughHost<Content: View>: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
 }
 
 private final class CaptureCell: NSCollectionViewItem {
