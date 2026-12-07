@@ -29,8 +29,9 @@ struct AnimationPlayerView: NSViewRepresentable {
     }
 }
 
-/// What the save panel of 1 animation writes: the format, the GIF's width,
-/// and the weight shown before the export.
+/// What the save panel of 1 animation writes: the format, the GIF's width and
+/// images per second, and the weight shown before the export. All of it on the
+/// edited animation, montage applied.
 @MainActor
 final class AnimationExportChoice: ObservableObject {
     @Published var format: AnimationFormat {
@@ -42,54 +43,97 @@ final class AnimationExportChoice: ObservableObject {
     }
     @Published var gif: GIFOptions {
         didSet {
-            // A width out of the budget stays out of reach too.
-            if !gifWidths.contains(gif.widthFraction) { gif = oldValue; return }
+            // A couple out of the budget stays out of reach too: back to the previous choice.
+            if !gifCouples.contains(gif) { gif = oldValue; return }
             if gif != oldValue { refreshWeight() }
         }
     }
     /// "1,80 Mo", "≈ 12,0 Mo", "calcul…".
     @Published private(set) var weightText = ""
-    /// The widths within `gifPixelBudget`, largest first.
-    let gifWidths: [Double]
-    /// false beyond `gifMaximumDuration`, or when no width fits the budget.
+    /// The (width, step) couples within `gifPixelBudget`, computed at opening.
+    let gifCouples: Set<GIFOptions>
+    /// false beyond `gifMaximumDuration`, or when no couple fits the budget.
     let gifAllowed: Bool
     /// Why GIF is greyed, nil when it is offered.
     let gifNote: String?
     var onFormatChange: (AnimationFormat) -> Void = { _ in }
 
+    private let item: CaptureItem
     private let movie: URL
+    /// The montage the GIF is estimated and written with.
+    let montage: AnimationMontage
     private let pixelWidth: Int
     private let pixelHeight: Int
     private let scale: Double
-    private var estimates: [Double: Int64] = [:]
+    private var estimates: [GIFOptions: Int64] = [:]
     private var estimate: Task<Void, Never>?
+    /// Waits for the rendered movie of an edited animation, for its weight.
+    private var movieWeight: Task<Void, Never>?
     /// Every estimate started, cancelled ones included: a cancelled one ends its
     /// current encoding first, and the export waits for it.
     private var startedEstimates: [Task<Void, Never>] = []
 
-    init(item: CaptureItem, movie: URL) {
+    /// `movie`: the recorded file. `montage`: the one the GIF is written with.
+    init(item: CaptureItem, movie: URL, montage: AnimationMontage) {
         let settings = Settings.shared
+        self.item = item
         self.movie = movie
+        self.montage = montage
         pixelWidth = item.pixelWidth
         pixelHeight = item.pixelHeight
         scale = item.scale
         // Unknown duration: not offered.
-        let tooLong = item.duration.map { !AnimationExporter.gifDurationAllowed($0) } ?? false
-        gifWidths = item.duration.map { duration in
-            AnimationExporter.gifWidthFractions.filter {
-                AnimationExporter.gifFitsBudget(pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
-                                                scale: item.scale, duration: duration,
-                                                options: GIFOptions(widthFraction: $0))
+        let edited = item.duration.map { montage.timeline(duration: $0).duration }
+        let tooLong = edited.map { !AnimationExporter.gifDurationAllowed($0) } ?? false
+        var couples: Set<GIFOptions> = []
+        if let edited {
+            for step in AnimationExporter.gifFrameSteps {
+                for width in AnimationExporter.gifWidthFractions {
+                    let options = GIFOptions(widthFraction: width, frameStep: step)
+                    if AnimationExporter.gifFitsBudget(pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
+                                                       scale: item.scale, duration: edited, options: options) {
+                        couples.insert(options)
+                    }
+                }
             }
-        } ?? []
-        gifAllowed = !tooLong && !gifWidths.isEmpty
+        }
+        gifCouples = couples
+        gifAllowed = !tooLong && !couples.isEmpty
         gifNote = tooLong ? "GIF limité à 60 secondes"
-            : gifWidths.isEmpty ? "Animé trop long ou trop grand pour un GIF" : nil
+            : couples.isEmpty ? "Animé trop long ou trop grand pour un GIF" : nil
         format = gifAllowed ? settings.screenshotAnimationFormat : .mp4
-        // The saved width, else the largest one within the budget.
-        let saved = settings.screenshotGIFWidth
-        gif = GIFOptions(widthFraction: gifWidths.contains(saved) ? saved : gifWidths.first ?? saved)
+        // The saved couple, else the largest width within the budget at the saved
+        // step, else the finest step that lets a width fit, at its largest width.
+        let saved = GIFOptions(widthFraction: settings.screenshotGIFWidth, frameStep: settings.screenshotGIFFrameStep)
+        func largestWidth(_ step: Double) -> GIFOptions? {
+            AnimationExporter.gifWidthFractions.lazy.map { GIFOptions(widthFraction: $0, frameStep: step) }
+                .first { couples.contains($0) }
+        }
+        gif = couples.contains(saved) ? saved
+            : largestWidth(saved.frameStep) ?? AnimationExporter.gifFrameSteps.lazy.compactMap(largestWidth).first ?? saved
         refreshWeight()
+    }
+
+    /// The widths that don't fit the budget at the current step: greyed in the menu.
+    var disabledWidths: Set<Double> {
+        Set(AnimationExporter.gifWidthFractions.filter {
+            !gifCouples.contains(GIFOptions(widthFraction: $0, frameStep: gif.frameStep))
+        })
+    }
+
+    /// The steps that don't fit the budget at the current width.
+    var disabledSteps: Set<Double> {
+        Set(AnimationExporter.gifFrameSteps.filter {
+            !gifCouples.contains(GIFOptions(widthFraction: gif.widthFraction, frameStep: $0))
+        })
+    }
+
+    /// "12,5": images per second of a step.
+    static func imagesPerSecondText(_ step: Double) -> String {
+        let value = 1 / step
+        let rounded = (value * 10).rounded() / 10
+        return rounded == rounded.rounded() ? "\(Int(rounded))" : String(format: "%.1f", rounded)
+            .replacingOccurrences(of: ".", with: ",")
     }
 
     /// "1280 × 800 px", the GIF's size at this fraction.
@@ -105,13 +149,18 @@ final class AnimationExportChoice: ObservableObject {
         guard gifAllowed else { return }
         let settings = Settings.shared
         settings.screenshotAnimationFormat = format
-        if format == .gif { settings.screenshotGIFWidth = gif.widthFraction }
+        if format == .gif {
+            settings.screenshotGIFWidth = gif.widthFraction
+            settings.screenshotGIFFrameStep = gif.frameStep
+        }
     }
 
     /// The panel closed: an estimate still running is dropped.
     func stop() {
         estimate?.cancel()
         estimate = nil
+        movieWeight?.cancel()
+        movieWeight = nil
     }
 
     /// `stop()`, then waits until every estimate really ended: an encoding under
@@ -126,25 +175,36 @@ final class AnimationExportChoice: ObservableObject {
     private func refreshWeight() {
         estimate?.cancel()
         estimate = nil
+        movieWeight?.cancel()
+        movieWeight = nil
         switch format {
         case .mp4:
-            let size = (try? FileManager.default.attributesOfItem(atPath: movie.path)[.size] as? NSNumber)?
-                .int64Value ?? 0
-            weightText = Format.bytes(UInt64(max(0, size)))
+            // An edited animation weighs its rendered movie: exact once it is written.
+            let store = CaptureStore.shared
+            guard !montage.isEmpty else { weightText = Self.weight(of: movie); return }
+            if let ready = store.readyMovieURL(for: item) { weightText = Self.weight(of: ready); return }
+            weightText = "calcul…"
+            let item = item
+            movieWeight = Task { [weak self] in
+                let rendered = await store.editedMovieURL(for: item)
+                guard let self, !Task.isCancelled, self.format == .mp4 else { return }
+                self.weightText = rendered.map(Self.weight(of:)) ?? "inconnu"
+            }
         case .gif:
             let options = gif
-            if let known = estimates[options.widthFraction] {
+            if let known = estimates[options] {
                 weightText = "≈ " + Format.bytes(UInt64(max(0, known)))
                 return
             }
             weightText = "calcul…"
-            let movie = movie, scale = scale
+            let movie = movie, montage = montage, scale = scale
             let task = Task { [weak self] in
-                let bytes = try? await AnimationExporter.estimateGIFBytes(movie: movie, scale: scale, options: options)
+                let bytes = try? await AnimationExporter.estimateGIFBytes(movie: movie, montage: montage, scale: scale,
+                                                                          options: options)
                 // An estimate overtaken by a newer choice is dropped.
                 guard let self, !Task.isCancelled, self.format == .gif, self.gif == options else { return }
                 if let bytes {
-                    self.estimates[options.widthFraction] = bytes
+                    self.estimates[options] = bytes
                     self.weightText = "≈ " + Format.bytes(UInt64(max(0, bytes)))
                 } else {
                     self.weightText = "inconnu"
@@ -153,6 +213,11 @@ final class AnimationExportChoice: ObservableObject {
             estimate = task
             startedEstimates.append(task)
         }
+    }
+
+    private static func weight(of url: URL) -> String {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        return Format.bytes(UInt64(max(0, size)))
     }
 }
 
@@ -179,9 +244,17 @@ struct AnimationExportOptions: View {
                                options: AnimationExporter.gifWidthFractions.map { fraction in
                                    (fraction, "\(Int((fraction * 100).rounded())) % · \(choice.pixelsText(fraction))")
                                },
-                               disabled: Set(AnimationExporter.gifWidthFractions.filter {
-                                   !choice.gifWidths.contains($0)
-                               }))
+                               disabled: choice.disabledWidths)
+                    .disabled(choice.format != .gif)
+                    .opacity(choice.format == .gif ? 1 : 0.45)
+            }
+            GridRow {
+                Text("Images par seconde").orbe(.texteS, Orbe.texte2)
+                OrbeMenuPicker(selection: $choice.gif.frameStep,
+                               options: AnimationExporter.gifFrameSteps.map {
+                                   ($0, AnimationExportChoice.imagesPerSecondText($0))
+                               },
+                               disabled: choice.disabledSteps)
                     .disabled(choice.format != .gif)
                     .opacity(choice.format == .gif ? 1 : 0.45)
             }

@@ -147,6 +147,10 @@ struct CaptureWindowView: View {
                     .fixedSize()
                 Button("Annuler") { model.cancelExport() }
                     .buttonStyle(.orbeDiscret)
+            } else if let progress = model.renderProgress {
+                Text("Rendu du montage… \(Int((progress * 100).rounded(.down))) %").orbe(.donnee, Orbe.texte2)
+                    .lineLimit(1)
+                    .fixedSize()
             }
             Group {
                 Button { model.saveSelection() } label: { action("Enregistrer", "⌘S") }
@@ -176,7 +180,7 @@ struct CaptureWindowView: View {
     /// Several: their number and total weight.
     private func info(_ chosen: [CaptureItem]) -> String {
         if chosen.count == 1, let item = chosen.first, item.kind == .animation {
-            let duration = item.duration.map { " · " + animationDurationText($0) } ?? ""
+            let duration = (item.editedDuration ?? item.duration).map { " · " + animationDurationText($0) } ?? ""
             return "\(item.pixelWidth) × \(item.pixelHeight) px\(duration) · \(Self.weight(item.byteSize))"
         }
         if chosen.count == 1, let item = chosen.first {
@@ -336,14 +340,17 @@ private struct CaptureGrid: NSViewRepresentable {
 
         // MARK: Drag
 
+        /// Refused when an edited animation among them has no rendered movie yet.
         func collectionView(_ collectionView: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>,
-                            with event: NSEvent) -> Bool { true }
+                            with event: NSEvent) -> Bool {
+            indexPaths.allSatisfy { path in item(at: path).map { model.dragURL(for: $0) != nil } ?? true }
+        }
 
         /// One dragging item per file URL; a selected thumbnail drags the whole selection.
         /// The annotated file when there is one, rendered here if it is not written yet.
         func collectionView(_ collectionView: NSCollectionView,
                             pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-            item(at: indexPath).map { model.exportURL(for: $0) as NSURL }
+            item(at: indexPath).flatMap { model.dragURL(for: $0) as NSURL? }
         }
     }
 }
@@ -384,7 +391,8 @@ private final class CaptureCell: NSCollectionViewItem {
         content.caption = "\(item.pixelWidth) × \(item.pixelHeight) · "
             + item.createdAt.formatted(date: .omitted, time: .shortened)
         content.pinned = item.pinned
-        content.duration = item.kind == .animation ? item.duration.map(animationDurationText) ?? "" : nil
+        content.duration = item.kind == .animation
+            ? (item.editedDuration ?? item.duration).map(animationDurationText) ?? "" : nil
         content.selected = isSelected
         render()
     }

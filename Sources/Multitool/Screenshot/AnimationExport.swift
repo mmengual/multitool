@@ -11,14 +11,15 @@ extension AnimationFormat {
     var fileExtension: String { rawValue }
 }
 
-struct GIFOptions: Equatable, Sendable {
+struct GIFOptions: Hashable, Sendable {
     /// Fraction of the capture's width in points: 1, 0.66 or 0.5.
     var widthFraction: Double = 1
+    var frameStep: Double = 0.08          // one of gifFrameSteps
 }
 
 /// Turns a recorded movie into what leaves the gallery.
 enum AnimationExporter {
-    static let gifFrameStep = 0.08              // seconds: 12.5 images per second
+    static let gifFrameSteps = [0.04, 0.08, 0.10, 0.20]     // 25, 12.5, 10, 5 images per second
     static let gifMaximumDuration = 60.0        // seconds
     static let gifWidthFractions = [1.0, 0.66, 0.5]
     /// Width × height × images at most. The encoder of macOS keeps the whole GIF
@@ -36,10 +37,10 @@ enum AnimationExporter {
         return CGSize(width: max(1, width), height: max(1, height))
     }
 
-    /// One GIF image for each `k × gifFrameStep` below the duration.
-    static func gifFrameCount(duration: Double) -> Int {
+    /// One GIF image for each `k × frameStep` below the edited duration.
+    static func gifFrameCount(duration: Double, frameStep: Double) -> Int {
         // The small margin keeps an exact multiple from counting one image more.
-        max(1, Int((duration / gifFrameStep - 1e-6).rounded(.up)))
+        max(1, Int((duration / frameStep - 1e-6).rounded(.up)))
     }
 
     /// true up to `gifMaximumDuration`, with half a second more: a recording
@@ -48,12 +49,13 @@ enum AnimationExporter {
         duration.isFinite && duration < gifMaximumDuration + 0.5
     }
 
-    /// true when the GIF of this animation at this width stays within `gifPixelBudget`.
+    /// true when the GIF of this animation at this width and step stays within `gifPixelBudget`.
+    /// `duration`: the edited one, montage applied.
     static func gifFitsBudget(pixelWidth: Int, pixelHeight: Int, scale: Double, duration: Double,
                               options: GIFOptions) -> Bool {
         let size = gifPixelSize(pixelWidth: pixelWidth, pixelHeight: pixelHeight, scale: scale, options: options)
-        return Double(size.width) * Double(size.height) * Double(gifFrameCount(duration: duration))
-            <= Double(gifPixelBudget)
+        return Double(size.width) * Double(size.height)
+            * Double(gifFrameCount(duration: duration, frameStep: options.frameStep)) <= Double(gifPixelBudget)
     }
 
     /// Encodes 3 runs of 48 consecutive GIF images spread over the movie, or the
@@ -62,11 +64,13 @@ enum AnimationExporter {
     /// few dozen images: shorter runs overestimate (+26 % with 8 runs of 4 on the
     /// 60 s demo, +6 % with these). The estimate is the weight of a first image plus
     /// the mean weight of a following one for each other image.
-    static func estimateGIFBytes(movie: URL, scale: Double, options: GIFOptions) async throws -> Int64 {
+    static func estimateGIFBytes(movie: URL, montage: AnimationMontage, scale: Double,
+                                 options: GIFOptions) async throws -> Int64 {
         let source = try await MovieSource.load(movie)
+        let timeline = montage.timeline(duration: source.duration)
         let size = gifPixelSize(pixelWidth: source.pixelWidth, pixelHeight: source.pixelHeight,
                                 scale: scale, options: options)
-        let count = gifFrameCount(duration: source.duration)
+        let count = gifFrameCount(duration: timeline.duration, frameStep: options.frameStep)
         let runs = count > estimateRuns * estimateRunLength ? estimateRuns : 1
         let length = runs > 1 ? estimateRunLength : count
         var first = 0.0, following = 0.0
@@ -75,11 +79,13 @@ enum AnimationExporter {
             // The first and the last run included.
             let k = runs > 1 ? i * (count - length) / (runs - 1) : 0
             var images: [CGImage] = []
-            try gifImages(source, size: size, range: k..<(k + length)) { images.append($0) }
-            let one = try encodedSize(Array(images.prefix(1)))
+            try gifImages(source, timeline: timeline, step: options.frameStep, size: size,
+                          range: k..<(k + length)) { images.append($0) }
+            let one = try encodedSize(Array(images.prefix(1)), step: options.frameStep)
             first += Double(one)
             if images.count > 1 {
-                following += Double(max(0, try encodedSize(images) - one)) / Double(images.count - 1)
+                following += Double(max(0, try encodedSize(images, step: options.frameStep) - one))
+                    / Double(images.count - 1)
             }
         }
         let estimate = first / Double(runs) + Double(count - 1) * following / Double(runs)
@@ -88,15 +94,16 @@ enum AnimationExporter {
 
     /// Writes to a temporary file in a folder of the destination's volume, then
     /// moves it to `destination`. Removes it when cancelled. Throws beyond
-    /// `gifMaximumDuration` or `gifPixelBudget`.
-    static func writeGIF(movie: URL, scale: Double, options: GIFOptions, to destination: URL,
-                         progress: @escaping @Sendable (Double) -> Void) async throws {
+    /// `gifMaximumDuration` or `gifPixelBudget`, both on the edited animation.
+    static func writeGIF(movie: URL, montage: AnimationMontage, scale: Double, options: GIFOptions,
+                         to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let source = try await MovieSource.load(movie)
+        let timeline = montage.timeline(duration: source.duration)
         let size = gifPixelSize(pixelWidth: source.pixelWidth, pixelHeight: source.pixelHeight,
                                 scale: scale, options: options)
-        let count = gifFrameCount(duration: source.duration)
-        guard gifDurationAllowed(source.duration) else {
-            throw CaptureError.failed("GIF over the maximum duration: \(source.duration) s")
+        let count = gifFrameCount(duration: timeline.duration, frameStep: options.frameStep)
+        guard gifDurationAllowed(timeline.duration) else {
+            throw CaptureError.failed("GIF over the maximum duration: \(timeline.duration) s")
         }
         guard Double(size.width) * Double(size.height) * Double(count) <= Double(gifPixelBudget) else {
             throw CaptureError.failed("GIF over the pixel budget: \(Int(size.width))×\(Int(size.height)) px, \(count) images")
@@ -111,8 +118,9 @@ enum AnimationExporter {
         CGImageDestinationSetProperties(gif, gifFileProperties)
         var written = 0
         var reported = -1
-        try gifImages(source, size: size, range: 0..<count) { image in
-            CGImageDestinationAddImage(gif, image, gifFrameProperties)
+        let frameProperties = gifFrameProperties(step: options.frameStep)
+        try gifImages(source, timeline: timeline, step: options.frameStep, size: size, range: 0..<count) { image in
+            CGImageDestinationAddImage(gif, image, frameProperties)
             written += 1
             let percent = written * 100 / count
             if percent != reported {
@@ -135,14 +143,69 @@ enum AnimationExporter {
         try place(temporary, at: destination)
     }
 
+    /// Renders the edited movie: H.264, no sound, 30 images per second at most.
+    /// Writes `destination` itself, replacing it: the caller gives a temporary path.
+    /// Cancelling the task cancels the export session.
+    static func writeMovie(movie: URL, montage: AnimationMontage, to destination: URL,
+                           progress: @escaping @Sendable (Double) -> Void) async throws {
+        let asset = AVURLAsset(url: movie)
+        let duration = try await asset.load(.duration).seconds
+        guard duration.isFinite, duration > 0 else { throw CaptureError.failed("unreadable movie") }
+        let composition = try await montage.timeline(duration: duration).composition(of: asset)
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality)
+        else { throw CaptureError.failed("movie export unavailable") }
+        if montage.speed > 1 {
+            // Faster than recorded: the frames come closer than 1/30 s, kept at 30 per second.
+            let video = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: composition)
+            video.frameDuration = CMTime(value: 1, timescale: 30)
+            session.videoComposition = video
+        }
+        try? FileManager.default.removeItem(at: destination)
+        session.outputURL = destination
+        session.outputFileType = .mp4
+        session.shouldOptimizeForNetworkUse = true
+        let box = ExportSessionBox(session)
+        await withTaskCancellationHandler {
+            // macOS 14: no async export, its progress is read at intervals.
+            let watcher = Task {
+                while !Task.isCancelled {
+                    progress(Double(box.session.progress))
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            defer { watcher.cancel() }
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                box.session.exportAsynchronously { done.resume() }
+            }
+        } onCancel: {
+            box.session.cancelExport()
+        }
+        switch session.status {
+        case .completed:
+            progress(1)
+        case .cancelled:
+            try? FileManager.default.removeItem(at: destination)
+            throw CancellationError()
+        default:
+            try? FileManager.default.removeItem(at: destination)
+            throw CaptureError.failed("movie export: \(session.error?.localizedDescription ?? "unknown")")
+        }
+    }
+
+    /// The export session, handed to the cancel handler and the progress watcher.
+    private final class ExportSessionBox: @unchecked Sendable {
+        let session: AVAssetExportSession
+        init(_ session: AVAssetExportSession) { self.session = session }
+    }
+
     /// On quit: an export still running can't clean up after itself.
     static func removeTemporaryFiles() {
         let folders = temporaryFolders.withLock { $0 }
         for folder in folders { try? FileManager.default.removeItem(at: folder) }
     }
 
-    /// A PNG of the movie at `min(1 s, duration / 2)`, `maxPixels` at most on its longer side.
-    static func thumbnail(movie: URL, maxPixels: Int) async throws -> Data {
+    /// A PNG of the movie at `time`, else at `min(1 s, duration / 2)`, `maxPixels` at most on its longer side.
+    static func thumbnail(movie: URL, maxPixels: Int, at time: Double? = nil) async throws -> Data {
         let asset = AVURLAsset(url: movie)
         let duration = try await asset.load(.duration).seconds
         let generator = AVAssetImageGenerator(asset: asset)
@@ -151,7 +214,8 @@ enum AnimationExporter {
         // The exact time: the default tolerance falls back to the first key frame.
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        let seconds = duration.isFinite ? max(0, min(1, duration / 2)) : 0
+        let wanted = time ?? min(1, duration / 2)
+        let seconds = duration.isFinite ? max(0, min(wanted, duration)) : 0
         let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
 
         let data = NSMutableData()
@@ -190,27 +254,33 @@ enum AnimationExporter {
     ] as CFDictionary
 
     /// The unclamped delay too: the plain one alone is read as 0.1 s at least.
-    private static let gifFrameProperties = [
-        kCGImagePropertyGIFDictionary: [
-            kCGImagePropertyGIFDelayTime: gifFrameStep,
-            kCGImagePropertyGIFUnclampedDelayTime: gifFrameStep,
-        ],
-    ] as CFDictionary
+    /// The 4 steps are whole hundredths: the GIF keeps the animation's speed.
+    private static func gifFrameProperties(step: Double) -> CFDictionary {
+        [
+            kCGImagePropertyGIFDictionary: [
+                kCGImagePropertyGIFDelayTime: step,
+                kCGImagePropertyGIFUnclampedDelayTime: step,
+            ],
+        ] as CFDictionary
+    }
 
     /// The GIF images of `range`, in order, at the GIF's size: image k shows the
-    /// newest frame of the movie at or before k × step. One pass of the reader,
-    /// where the generator would decode again from the key frame for each image.
-    /// Stops at the next image when the task is cancelled.
-    private static func gifImages(_ source: MovieSource, size: CGSize, range: Range<Int>,
-                                  _ body: (CGImage) throws -> Void) throws {
+    /// newest frame of the movie whose edited time is at or before k × step. A frame
+    /// in a cut replaces the one before it at the start of the next kept range.
+    /// One pass of the reader, where the generator would decode again from the key
+    /// frame for each image. Stops at the next image when the task is cancelled.
+    private static func gifImages(_ source: MovieSource, timeline: MontageTimeline, step: Double, size: CGSize,
+                                  range: Range<Int>, _ body: (CGImage) throws -> Void) throws {
         guard !range.isEmpty else { return }
         let reader = try AVAssetReader(asset: source.asset)
         if range.lowerBound > 0 {
             // An estimate's sample. Without the frame on screen at the start of the
             // range, the first one read stands in for it.
             reader.timeRange = CMTimeRange(
-                start: CMTime(seconds: Double(range.lowerBound) * gifFrameStep, preferredTimescale: 600),
-                end: CMTime(seconds: Double(range.upperBound) * gifFrameStep, preferredTimescale: 600))
+                start: CMTime(seconds: timeline.movieTime(ofEditedTime: Double(range.lowerBound) * step),
+                              preferredTimescale: 600),
+                end: CMTime(seconds: timeline.movieTime(ofEditedTime: Double(range.upperBound) * step),
+                            preferredTimescale: 600))
         }
         let output = AVAssetReaderTrackOutput(track: source.track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -243,9 +313,11 @@ enum AnimationExporter {
             let more: Bool = try autoreleasepool {
                 guard let sample = output.copyNextSampleBuffer() else { return false }
                 guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return true }
-                let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                // After the last kept range: nothing more is shown.
+                guard let time = timeline.editedTime(ofMovieTime: CMSampleBufferGetPresentationTimeStamp(sample).seconds)
+                else { return false }
                 // The first frame also stands for the images before it.
-                while index < range.upperBound, Double(index) * gifFrameStep < time,
+                while index < range.upperBound, Double(index) * step < time,
                       newest != nil || newestImage != nil {
                     try emit()
                 }
@@ -258,17 +330,18 @@ enum AnimationExporter {
         if reader.status == .failed {
             throw CaptureError.failed("movie reader: \(reader.error?.localizedDescription ?? "unknown")")
         }
-        // The last frame lasts until the end of the movie.
+        // The last frame lasts until the end of the edited animation.
         while index < range.upperBound { try autoreleasepool { try emit() } }
     }
 
     /// The weight of these images as a GIF, in memory.
-    private static func encodedSize(_ images: [CGImage]) throws -> Int {
+    private static func encodedSize(_ images: [CGImage], step: Double) throws -> Int {
         let data = NSMutableData()
         guard let gif = CGImageDestinationCreateWithData(data, UTType.gif.identifier as CFString, images.count, nil)
         else { throw CaptureError.failed("GIF encoder unavailable") }
         CGImageDestinationSetProperties(gif, gifFileProperties)
-        for image in images { CGImageDestinationAddImage(gif, image, gifFrameProperties) }
+        let properties = gifFrameProperties(step: step)
+        for image in images { CGImageDestinationAddImage(gif, image, properties) }
         guard CGImageDestinationFinalize(gif) else { throw CaptureError.failed("GIF encoding failed") }
         return data.length
     }

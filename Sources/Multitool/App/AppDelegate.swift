@@ -101,6 +101,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 3
             Task { await RecordDemo.run(seconds: max(1, seconds), exportFolder: folder) }
         }
+        // `--montage-demo <folder> [--record-seconds n]` checks the montage timeline on
+        // fixed cases, records like `--record-demo`, edits the recording (trims of 0.5 s,
+        // a cut of 1 s in the middle, speed 2), waits for its render, exports the edited
+        // MP4 and its GIF at 10 and 25 images per second to <folder>, resets the montage,
+        // exports the MP4 again, edits it once more and opens the window on it.
+        // Every check is written to the log. Delete the capture afterwards.
+        if let i = args.firstIndex(of: "--montage-demo"),
+           args.indices.contains(i + 1) {
+            let folder = URL(fileURLWithPath: args[i + 1], isDirectory: true)
+            let seconds = args.firstIndex(of: "--record-seconds")
+                .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 3
+            Task { await MontageDemo.run(seconds: max(3, seconds), exportFolder: folder) }
+        }
         if args.contains("--monitor") { MonitorWindowController.shared.show() }
         // `--monitor-startup`: same, on the Démarrage tab.
         if args.contains("--monitor-startup") {
@@ -330,12 +343,19 @@ enum RecordDemo {
     static let region = CGRect(x: 100, y: 100, width: 640, height: 400)
 
     static func run(seconds: Double, exportFolder: URL?) async {
+        guard let item = await record(seconds: seconds, exportFolder: exportFolder) else { return }
+        if let exportFolder { await export(item, movie: CaptureStore.shared.fileURL(for: item), to: exportFolder) }
+        CaptureWindowController.shared.show(selecting: item.id)
+    }
+
+    /// Records the region over the pattern and adds the movie to the gallery.
+    static func record(seconds: Double, exportFolder: URL?) async -> CaptureItem? {
         // Never asks: the permission is the user's to give.
         guard CGPreflightScreenCaptureAccess() else {
             Log.screenshot.error("record demo: Screen Recording permission missing")
-            return
+            return nil
         }
-        guard let screen = NSScreen.screens.first else { return }
+        guard let screen = NSScreen.screens.first else { return nil }
         let still = CommandLine.arguments.contains("--record-still")
         let pattern = PatternWindow(region: region, screen: screen, moving: !still)
         pattern.orderFrontRegardless()
@@ -350,14 +370,14 @@ enum RecordDemo {
         } catch {
             Log.screenshot.error("record demo: start failed: \(String(describing: error), privacy: .public)")
             pattern.close()
-            return
+            return nil
         }
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         let movie = await recorder.stop()
         pattern.close()
         guard let movie, let item = await store.add(movie: movie) else {
             Log.screenshot.error("record demo: no movie added")
-            return
+            return nil
         }
         let file = store.fileURL(for: item)
         let info = await MovieInfo.read(file)
@@ -368,8 +388,7 @@ enum RecordDemo {
             for \(seconds) s asked, still=\(still), thumbnail=\(thumbnail), \
             export folder \(exportFolder?.path ?? "none", privacy: .public)
             """)
-        if let exportFolder { await export(item, movie: file, to: exportFolder) }
-        CaptureWindowController.shared.show(selecting: item.id)
+        return item
     }
 
     /// The MP4 copy, then the GIF at the largest width within the pixel budget:
@@ -398,16 +417,17 @@ enum RecordDemo {
             }
             let peakBefore = peakMemory()
             var start = Date()
-            let estimate = try await AnimationExporter.estimateGIFBytes(movie: movie, scale: item.scale,
-                                                                        options: options)
+            let estimate = try await AnimationExporter.estimateGIFBytes(movie: movie, montage: AnimationMontage(),
+                                                                        scale: item.scale, options: options)
             let estimateSeconds = Date().timeIntervalSince(start)
             start = Date()
-            try await AnimationExporter.writeGIF(movie: movie, scale: item.scale, options: options, to: gif) { _ in }
+            try await AnimationExporter.writeGIF(movie: movie, montage: AnimationMontage(), scale: item.scale,
+                                                 options: options, to: gif) { _ in }
             let gifSeconds = Date().timeIntervalSince(start)
             let actual = size(gif)
             let pixels = AnimationExporter.gifPixelSize(pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
                                                         scale: item.scale, options: options)
-            let images = AnimationExporter.gifFrameCount(duration: duration)
+            let images = AnimationExporter.gifFrameCount(duration: duration, frameStep: options.frameStep)
             let gap = actual > 0 ? Double(estimate - actual) / Double(actual) * 100 : 0
             Log.screenshot.info("""
                 record demo: exported MP4 \(size(mp4)) bytes, GIF at \(Int((options.widthFraction * 100).rounded())) % \
@@ -422,7 +442,7 @@ enum RecordDemo {
     }
 
     /// `ru_maxrss`: the peak resident size of the process, in bytes on macOS.
-    private static func peakMemory() -> Int {
+    static func peakMemory() -> Int {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         return usage.ru_maxrss
@@ -475,6 +495,231 @@ enum RecordDemo {
                     brightness: 0.9, alpha: 1).setFill()
             NSRect(x: x, y: (bounds.height - side) / 2, width: side, height: side).fill()
         }
+    }
+}
+
+/// `--montage-demo`: the record demo's recording, edited, rendered and exported,
+/// each check of the lot 4 brief written to the log as PASS or FAIL.
+@MainActor
+enum MontageDemo {
+    static func run(seconds: Double, exportFolder folder: URL) async {
+        let (passed, failed) = timelineChecks()
+        Log.screenshot.info("montage demo: timeline checks: \(passed) passed, \(failed) failed")
+        var results: [Bool] = [failed == 0]
+        func check(_ name: String, _ ok: Bool, _ detail: String) {
+            results.append(ok)
+            Log.screenshot.info("montage demo: \(ok ? "PASS" : "FAIL", privacy: .public) \(name, privacy: .public): \(detail, privacy: .public)")
+        }
+        func size(_ url: URL) -> Int64 {
+            (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        }
+        func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+        let store = CaptureStore.shared
+        guard let item = await RecordDemo.record(seconds: seconds, exportFolder: folder) else { return }
+        let original = store.fileURL(for: item)
+        let captureFolder = original.deletingLastPathComponent()
+        guard let d = await MovieInfo.read(original)?.duration else {
+            Log.screenshot.error("montage demo: recorded movie unreadable")
+            return
+        }
+        let base = (item.fileName as NSString).deletingPathExtension
+        let expected = (d - 2) / 2
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+            // The bitrate rule: trims only, at speed 1, against the recorded movie.
+            var trims = AnimationMontage()
+            trims.start = 0.5
+            trims.end = d - 0.5
+            let trimmed = folder.appendingPathComponent(base + " rognures.mp4")
+            var start = Date()
+            try await AnimationExporter.writeMovie(movie: original, montage: trims, to: trimmed) { _ in }
+            let trimSeconds = Date().timeIntervalSince(start)
+            let trimmedDuration = await MovieInfo.read(trimmed)?.duration ?? 0
+            let originalRate = Double(size(original)) * 8 / d
+            let trimmedRate = trimmedDuration > 0 ? Double(size(trimmed)) * 8 / trimmedDuration : 0
+            Log.screenshot.info("""
+                montage demo: bitrate original \(Int(originalRate)) bit/s (\(size(original)) bytes, \(d) s), \
+                trims only \(Int(trimmedRate)) bit/s (\(size(trimmed)) bytes, \(trimmedDuration) s, \
+                rendered in \(trimSeconds) s), ratio \(trimmedRate / originalRate)
+                """)
+            check("bitrate", trimmedRate <= 2 * originalRate, "ratio \(trimmedRate / originalRate), 2 at most")
+
+            // The montage: trims of 0.5 s, a cut of 1 s in the middle, speed 2.
+            var montage = AnimationMontage()
+            montage.start = 0.5
+            montage.end = d - 0.5
+            montage.cuts = [AnimationMontage.Cut(from: d / 2 - 0.5, to: d / 2 + 0.5)]
+            montage.speed = 2
+            start = Date()
+            guard let kept = store.setMontage(montage, for: item) else {
+                check("montage kept", false, "refused")
+                return finish(results)
+            }
+            let rendered = await store.editedMovieURL(for: item)
+            let renderSeconds = Date().timeIntervalSince(start)
+            guard let rendered else {
+                check("render", false, "no rendered movie")
+                return finish(results)
+            }
+            let mp4 = folder.appendingPathComponent(base + " monté.mp4")
+            try AnimationExporter.copyMovie(rendered, to: mp4)
+            let mp4Duration = await MovieInfo.read(mp4)?.duration ?? 0
+            check("edited MP4 duration", abs(mp4Duration - expected) <= 0.1,
+                  "\(mp4Duration) s for \(expected) s expected, rendered in \(renderSeconds) s, \(size(mp4)) bytes")
+
+            for step in [0.10, 0.04] {
+                guard let current = store.items.first(where: { $0.id == item.id }),
+                      let edited = current.editedDuration else { check("edited duration", false, "missing"); break }
+                let fraction = AnimationExporter.gifWidthFractions.first {
+                    AnimationExporter.gifFitsBudget(pixelWidth: current.pixelWidth, pixelHeight: current.pixelHeight,
+                                                    scale: current.scale, duration: edited,
+                                                    options: GIFOptions(widthFraction: $0, frameStep: step))
+                }
+                guard let fraction else { check("GIF at \(1 / step)", false, "no width within the budget"); continue }
+                let options = GIFOptions(widthFraction: fraction, frameStep: step)
+                let gif = folder.appendingPathComponent(base + " monté \(Int((1 / step).rounded())) ips.gif")
+                start = Date()
+                let estimate = try await AnimationExporter.estimateGIFBytes(movie: original, montage: kept,
+                                                                            scale: current.scale, options: options)
+                let estimateSeconds = Date().timeIntervalSince(start)
+                start = Date()
+                try await AnimationExporter.writeGIF(movie: original, montage: kept, scale: current.scale,
+                                                     options: options, to: gif) { _ in }
+                let gifSeconds = Date().timeIntervalSince(start)
+                let source = CGImageSourceCreateWithURL(gif as CFURL, nil)
+                let count = source.map(CGImageSourceGetCount) ?? 0
+                let properties = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+                let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+                let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+                let pixels = AnimationExporter.gifPixelSize(pixelWidth: current.pixelWidth,
+                                                            pixelHeight: current.pixelHeight,
+                                                            scale: current.scale, options: options)
+                let expectedImages = expected / step
+                let actual = size(gif)
+                let gap = actual > 0 ? Double(estimate - actual) / Double(actual) * 100 : 100
+                let name = "GIF at \(1 / step) images per second"
+                check(name + " images", abs(Double(count) - expectedImages) <= 1,
+                      "\(count) images for \(expectedImages) expected, written in \(gifSeconds) s")
+                check(name + " size", width == Int(pixels.width) && height == Int(pixels.height),
+                      "\(width)×\(height) px for \(Int(pixels.width))×\(Int(pixels.height)) expected")
+                check(name + " estimate", abs(gap) < 25,
+                      "estimated \(estimate) bytes in \(estimateSeconds) s, actual \(actual) bytes, gap \(gap) %")
+            }
+
+            let renderedFolder = captureFolder.appendingPathComponent("rendered", isDirectory: true)
+            let montageFile = captureFolder.appendingPathComponent("montage.json")
+            check("files", exists(montageFile) && exists(renderedFolder.appendingPathComponent(item.fileName))
+                    && exists(renderedFolder.appendingPathComponent("montage.json")),
+                  "montage.json, rendered/<fileName>, rendered/montage.json")
+            store.saveNow()
+            let index = AppInfo.supportDirectory("Captures").appendingPathComponent("index.json")
+            let entries = (try? Data(contentsOf: index))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+            let entry = entries.first { $0["id"] as? String == item.id.uuidString }
+            check("index", entry?["editedDuration"] is Double,
+                  "editedDuration \(String(describing: entry?["editedDuration"]))")
+
+            // Back to the recorded movie.
+            store.setMontage(AnimationMontage(), for: item)
+            check("reset", !exists(montageFile) && !exists(renderedFolder), "montage.json and rendered/ removed")
+            guard let plain = await store.editedMovieURL(for: item) else {
+                check("plain MP4", false, "no movie")
+                return finish(results)
+            }
+            let plainCopy = folder.appendingPathComponent(base + " sans montage.mp4")
+            try AnimationExporter.copyMovie(plain, to: plainCopy)
+            check("plain MP4", size(plainCopy) == size(original),
+                  "\(size(plainCopy)) bytes for \(size(original)) bytes recorded")
+
+            // Edited again: the window opens on the edited animation.
+            store.setMontage(kept, for: item)
+        } catch {
+            check("export", false, String(describing: error))
+        }
+        finish(results)
+        CaptureWindowController.shared.show(selecting: item.id)
+    }
+
+    private static func finish(_ results: [Bool]) {
+        let passed = results.filter { $0 }.count
+        Log.screenshot.info("montage demo: \(passed) checks passed, \(results.count - passed) failed")
+    }
+
+    /// The timeline on fixed cases, for a movie of 10 s.
+    static func timelineChecks() -> (passed: Int, failed: Int) {
+        var passed = 0, failed = 0
+        func expect(_ name: String, _ ok: Bool) {
+            if ok { passed += 1 } else {
+                failed += 1
+                Log.screenshot.error("montage demo: timeline check failed: \(name, privacy: .public)")
+            }
+        }
+        func near(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 1e-9 } ?? false }
+        func montage(_ start: Double, _ end: Double?, _ cuts: [(Double, Double)], _ speed: Double) -> AnimationMontage {
+            var m = AnimationMontage()
+            m.start = start
+            m.end = end
+            m.cuts = cuts.map { AnimationMontage.Cut(from: $0.0, to: $0.1) }
+            m.speed = speed
+            return m
+        }
+
+        // No cut.
+        let plain = AnimationMontage().timeline(duration: 10)
+        expect("empty montage is empty", AnimationMontage().isEmpty)
+        expect("empty montage normalized", AnimationMontage().normalized(duration: 10) == AnimationMontage())
+        expect("no cut kept", plain.kept == [0...10])
+        expect("no cut duration", near(plain.duration, 10))
+        expect("no cut edited time", near(plain.editedTime(ofMovieTime: 4), 4))
+        expect("no cut movie time", near(plain.movieTime(ofEditedTime: 4), 4))
+        expect("end trimmed to the movie's end is no trim", montage(0, 10, [], 1).normalized(duration: 10)?.isEmpty == true)
+
+        // A cut in the middle, the start and end trimmed.
+        let middle = montage(1, 9, [(4, 5)], 1).timeline(duration: 10)
+        expect("cut kept", middle.kept == [1...4, 5...9])
+        expect("cut duration", near(middle.duration, 7))
+        expect("before the start", near(middle.editedTime(ofMovieTime: 0.5), 0))
+        expect("frame in a cut", near(middle.editedTime(ofMovieTime: 4.5), 3))
+        expect("after the cut", near(middle.editedTime(ofMovieTime: 6), 4))
+        expect("after the end", middle.editedTime(ofMovieTime: 9.5) == nil)
+        expect("movie time at the joint", near(middle.movieTime(ofEditedTime: 3), 5))
+        expect("movie time before the joint", near(middle.movieTime(ofEditedTime: 2.5), 3.5))
+        expect("movie time clamped", near(middle.movieTime(ofEditedTime: 50), 9))
+
+        // Overlapping cuts merged, a cut at either end folded, a short one dropped.
+        let overlapping = montage(0, nil, [(4, 6), (3, 5), (6, 6.05), (0, 0.5), (8, 12), (7, 7.05)], 1)
+            .normalized(duration: 10)
+        expect("overlapping start", near(overlapping?.start, 0.5))
+        expect("overlapping end", near(overlapping?.end, 8))
+        expect("overlapping cuts", overlapping?.cuts.count == 1 && near(overlapping?.cuts.first?.from, 3)
+            && near(overlapping?.cuts.first?.to, 6.05))
+        expect("overlapping duration", near(overlapping?.timeline(duration: 10).duration, 4.45))
+
+        // Speeds.
+        let slow = montage(0, nil, [], 0.5).timeline(duration: 10)
+        expect("speed 0.5 duration", near(slow.duration, 20))
+        expect("speed 0.5 edited time", near(slow.editedTime(ofMovieTime: 5), 10))
+        expect("speed 0.5 movie time", near(slow.movieTime(ofEditedTime: 10), 5))
+        let fast = montage(0, nil, [(2, 4)], 4).timeline(duration: 10)
+        expect("speed 4 duration", near(fast.duration, 2))
+        expect("speed 4 edited time", near(fast.editedTime(ofMovieTime: 6), 1))
+        expect("speed 4 movie time", near(fast.movieTime(ofEditedTime: 1), 6))
+        expect("speed snapped", montage(0, nil, [], 3.9).normalized(duration: 10)?.speed == 4)
+
+        // A montage keeping too little is refused.
+        expect("too short refused", montage(5, 5.1, [], 1).normalized(duration: 10) == nil)
+        expect("too short after cuts refused", montage(0, 0.4, [(0.1, 0.35)], 1).normalized(duration: 10) == nil)
+        expect("all cut refused", montage(0, nil, [(0, 10)], 1).normalized(duration: 10) == nil)
+
+        // montage.json read by an older or newer version.
+        let partial = try? JSONDecoder().decode(AnimationMontage.self, from: Data(#"{"start":1}"#.utf8))
+        expect("missing keys take their default", partial.map { $0.start == 1 && $0.speed == 1 && $0.cuts.isEmpty } == true)
+        let edited = montage(1, 9, [(4, 5)], 2)
+        let roundTrip = (try? JSONEncoder().encode(edited)).flatMap { try? JSONDecoder().decode(AnimationMontage.self, from: $0) }
+        expect("round trip", roundTrip == edited)
+        return (passed, failed)
     }
 }
 

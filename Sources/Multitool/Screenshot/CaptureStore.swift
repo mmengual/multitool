@@ -18,6 +18,8 @@ struct CaptureItem: Codable, Identifiable, Equatable {
     var pinned: Bool
     /// Seconds, animations only. Optional: older indexes don't have it.
     var duration: Double? = nil
+    /// Seconds of the edited animation, montage applied. nil without a montage.
+    var editedDuration: Double? = nil
 }
 
 /// The gallery, in ~/Library/Application Support/Multitool/Captures: an index
@@ -49,16 +51,35 @@ final class CaptureStore: ObservableObject {
     /// changes the token, and the outdated render is dropped.
     private var renders: [UUID: (token: Int, task: Task<Void, Never>)] = [:]
     private var renderToken = 0
+    /// The progress of each edited animation's render, 0 to 1, while it encodes.
+    @Published private(set) var movieRenderProgress: [UUID: Double] = [:]
+    /// The pending render of each edited animation, distinct from `renders`.
+    private var movieRenders: [UUID: MovieRender] = [:]
+    /// The last render started for each animation, stopped ones included: the
+    /// next one waits for its end, so an animation never has 2 encoders.
+    private var movieEncoders: [UUID: (token: Int, task: Task<Void, Never>)] = [:]
+    private var movieRenderToken = 0
+
+    private struct MovieRender {
+        let token: Int
+        let task: Task<Void, Never>
+        /// The delay before the render: cancelling it starts the render at once.
+        let delay: Task<Void, Never>
+    }
 
     private nonisolated static let thumbnailName = "thumb.png"
     private nonisolated static let editsName = "edits.json"
     /// An edits.json that could not be read, kept aside before the next edit overwrites it.
     private nonisolated static let editsBackupName = "edits.json.bak"
+    /// The montage of an animation, next to its MP4.
+    private nonisolated static let montageName = "montage.json"
     /// Holds the flattened file under the capture's name: a subfolder, so it is
-    /// never taken for the original.
+    /// never taken for the original. For an animation, the edited movie and a copy
+    /// of the montage it was rendered from.
     private nonisolated static let renderedName = "rendered"
     /// Entries of a capture folder that are not the capture itself.
-    private nonisolated static let sideFiles: Set<String> = [thumbnailName, editsName, editsBackupName, renderedName]
+    private nonisolated static let sideFiles: Set<String> = [thumbnailName, editsName, editsBackupName,
+                                                             montageName, renderedName]
     private nonisolated static let thumbnailMaxPixels = 320
 
     private init() {
@@ -293,6 +314,7 @@ final class CaptureStore: ObservableObject {
     private func removeFolders(_ ids: Set<UUID>) {
         for id in ids {
             cancelRender(id)
+            stopMovieRender(id)
             try? FileManager.default.removeItem(at: folderURL(id))
         }
     }
@@ -346,6 +368,10 @@ final class CaptureStore: ObservableObject {
                     changed = true
                 }
                 if item.kind == .animation, item.duration == nil { undated.append(item.id) }
+                if item.kind == .animation, let duration = item.duration {
+                    let edited = Self.editedDuration(in: folderURL(item.id), duration: duration)
+                    if edited != item.editedDuration { item.editedDuration = edited; changed = true }
+                }
                 result.append(item)
                 folders[item.id] = nil
             } else {
@@ -374,6 +400,7 @@ final class CaptureStore: ObservableObject {
             scheduleSave()
         }
         readMovies(orphans: movies, undated: undated)
+        resumeMovieRenders()
     }
 
     /// Movies are read by AVFoundation's async API, after the load: the
@@ -401,7 +428,8 @@ final class CaptureStore: ObservableObject {
                 let item = CaptureItem(id: orphan.id, kind: .animation, createdAt: date, fileName: orphan.name,
                                        pixelWidth: info.pixelWidth, pixelHeight: info.pixelHeight, scale: scale,
                                        byteSize: Self.folderSize(orphan.folder), pinned: false,
-                                       duration: info.duration)
+                                       duration: info.duration,
+                                       editedDuration: Self.editedDuration(in: orphan.folder, duration: info.duration))
                 let index = self.items.firstIndex { $0.createdAt < date } ?? self.items.count
                 self.items.insert(item, at: index)
                 changed = true
@@ -418,12 +446,14 @@ final class CaptureStore: ObservableObject {
                 if !fm.fileExists(atPath: thumbnail.path) { await Self.writeMovieThumbnail(movie: url, to: thumbnail) }
                 guard let index = self.items.firstIndex(where: { $0.id == id }) else { continue }
                 self.items[index].duration = info.duration
+                self.items[index].editedDuration = Self.editedDuration(in: folder, duration: info.duration)
                 self.items[index].byteSize = Self.folderSize(folder)
                 changed = true
             }
             if changed, let self {
                 Log.screenshot.info("movies read: \(orphans.count) orphan(s), \(undated.count) without duration")
                 self.scheduleSave()
+                self.resumeMovieRenders()
             }
         }
     }
@@ -451,14 +481,25 @@ final class CaptureStore: ObservableObject {
         case unreadable(String)
     }
 
-    /// A flattened file without its edits.json: what an interrupted revert leaves.
+    /// A flattened file without its edits.json, or an edited movie without its
+    /// montage.json: what an interrupted revert leaves. A movie render cut short
+    /// leaves its temporary file, removed too.
     private static func removeOrphanRender(in folder: URL) -> Bool {
         let fm = FileManager.default
         let rendered = folder.appendingPathComponent(renderedName, isDirectory: true)
-        guard fm.fileExists(atPath: rendered.path),
-              !fm.fileExists(atPath: folder.appendingPathComponent(editsName).path) else { return false }
-        try? fm.removeItem(at: rendered)
-        return true
+        guard fm.fileExists(atPath: rendered.path) else { return false }
+        if !fm.fileExists(atPath: folder.appendingPathComponent(editsName).path),
+           !fm.fileExists(atPath: folder.appendingPathComponent(montageName).path) {
+            try? fm.removeItem(at: rendered)
+            return true
+        }
+        var removed = false
+        for name in (try? fm.contentsOfDirectory(atPath: rendered.path)) ?? []
+        where name.hasPrefix(".") && name.hasSuffix(".tmp") {
+            try? fm.removeItem(at: rendered.appendingPathComponent(name))
+            removed = true
+        }
+        return removed
     }
 
     /// Rebuilds the entry of a folder the index doesn't know. The capture file
@@ -621,7 +662,12 @@ extension CaptureStore {
     }
 
     /// Waits for the pending flatten of this capture, if any, without its delay.
+    /// An edited animation: its rendered movie, started now if missing.
     func flush(_ item: CaptureItem) async {
+        if item.kind == .animation {
+            _ = await editedMovieURL(for: item)
+            return
+        }
         while let pending = renders[item.id] {
             // Cancelling ends the wait: the render starts at once.
             pending.task.cancel()
@@ -633,10 +679,12 @@ extension CaptureStore {
     /// The file to copy, drag or export: the flattened file when the capture has
     /// annotations, else the original. Never a missing or outdated file: it is
     /// rendered here when needed, and the original is the fallback.
+    /// An animation: `readyMovieURL(for:)`, which its callers check first. An
+    /// edited one whose render isn't ready gets the render's path, never the original.
     func exportURL(for item: CaptureItem) -> URL {
         let original = fileURL(for: item)
         // An animation is never flattened: its edits.json isn't even read.
-        guard item.kind == .image else { return original }
+        guard item.kind == .image else { return readyMovieURL(for: item) ?? renderedURL(for: item) }
         let edits: CaptureEdits
         switch storedEdits(item.id) {
         case .none:
@@ -747,5 +795,244 @@ extension CaptureStore {
 
     private nonisolated static func modificationDate(_ url: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+}
+
+// MARK: - Montage
+
+extension CaptureStore {
+    private static let movieRenderDelay: UInt64 = 1_500_000_000
+
+    private func montageURL(_ id: UUID) -> URL {
+        folderURL(id).appendingPathComponent(Self.montageName)
+    }
+
+    /// The copy of the montage the rendered movie was made from.
+    private func renderedMontageURL(_ id: UUID) -> URL {
+        renderedFolderURL(id).appendingPathComponent(Self.montageName)
+    }
+
+    /// The edited movie's temporary file, moved into place once complete.
+    private func renderingURL(for item: CaptureItem) -> URL {
+        renderedFolderURL(item.id).appendingPathComponent("." + item.fileName + ".tmp")
+    }
+
+    private nonisolated static func readMontage(_ url: URL) -> AnimationMontage? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(AnimationMontage.self, from: data)
+    }
+
+    /// The edited duration from the folder's montage.json, nil without one.
+    private nonisolated static func editedDuration(in folder: URL, duration: Double) -> Double? {
+        guard let montage = readMontage(folder.appendingPathComponent(montageName)),
+              let normalized = montage.normalized(duration: duration), !normalized.isEmpty else { return nil }
+        return normalized.timeline(duration: duration).duration
+    }
+
+    /// Empty when none or unreadable, and for an image.
+    func montage(for item: CaptureItem) -> AnimationMontage {
+        guard item.kind == .animation else { return AnimationMontage() }
+        let url = montageURL(item.id)
+        guard FileManager.default.fileExists(atPath: url.path) else { return AnimationMontage() }
+        guard let montage = Self.readMontage(url) else {
+            Log.screenshot.error("montage.json of \(item.id.uuidString, privacy: .public) unreadable: shown without montage")
+            return AnimationMontage()
+        }
+        return montage
+    }
+
+    /// Normalizes, writes montage.json, updates editedDuration and the thumbnail (frame at the
+    /// montage's start), drops the outdated rendered movie and schedules a new render.
+    /// An empty montage removes montage.json and rendered/. Returns the montage kept,
+    /// nil when it is refused: too short, or an animation without a known duration.
+    @discardableResult
+    func setMontage(_ montage: AnimationMontage, for item: CaptureItem) -> AnimationMontage? {
+        guard let index = items.firstIndex(where: { $0.id == item.id }), items[index].kind == .animation,
+              let duration = items[index].duration, let normalized = montage.normalized(duration: duration)
+        else { return nil }
+        let current = items[index]
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: folderURL(item.id).path) else { return nil }
+        // The same montage again: its render, ready or under way, stays.
+        if normalized == self.montage(for: current) { return normalized }
+        if normalized.isEmpty {
+            try? fm.removeItem(at: montageURL(item.id))
+        } else {
+            do {
+                let url = montageURL(item.id)
+                try JSONEncoder().encode(normalized).write(to: url, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            } catch {
+                Log.screenshot.error("montage save failed: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+        }
+        // The render under way is outdated: stopped, and its file dropped.
+        stopMovieRender(item.id)
+        try? fm.removeItem(at: renderedFolderURL(item.id))
+        items[index].editedDuration = normalized.isEmpty ? nil : normalized.timeline(duration: duration).duration
+        items[index].byteSize = Self.folderSize(folderURL(item.id))
+        scheduleSave()
+        if !normalized.isEmpty { scheduleMovieRender(current, montage: normalized, delayed: true) }
+        refreshMovieThumbnail(current, montage: normalized, duration: duration)
+        return normalized
+    }
+
+    /// true for an edited animation whose rendered movie is missing or outdated.
+    func renderIsPending(_ item: CaptureItem) -> Bool {
+        item.kind == .animation && !montage(for: item).isEmpty && readyMovieURL(for: item) == nil
+    }
+
+    /// The movie to hand out now: the original without a montage, the rendered
+    /// movie when it is up to date, else nil. Never the original in place of an edited one.
+    func readyMovieURL(for item: CaptureItem) -> URL? {
+        guard item.kind == .animation else { return nil }
+        let montage = self.montage(for: item)
+        if montage.isEmpty { return fileURL(for: item) }
+        let rendered = renderedURL(for: item)
+        guard Self.readMontage(renderedMontageURL(item.id)) == montage,
+              FileManager.default.fileExists(atPath: rendered.path) else { return nil }
+        return rendered
+    }
+
+    /// Waits for the rendered movie, starting it without its delay when it is
+    /// missing or outdated. nil when it fails.
+    func editedMovieURL(for item: CaptureItem) async -> URL? {
+        guard item.kind == .animation else { return nil }
+        while true {
+            guard let current = items.first(where: { $0.id == item.id }) else { return nil }
+            if let ready = readyMovieURL(for: current) { return ready }
+            if let pending = movieRenders[item.id] {
+                pending.delay.cancel()
+                await pending.task.value
+                // A newer montage started another render: that one is waited for too.
+                if let next = movieRenders[item.id], next.token != pending.token { continue }
+                guard let after = items.first(where: { $0.id == item.id }) else { return nil }
+                return readyMovieURL(for: after)
+            }
+            let montage = self.montage(for: current)
+            guard !montage.isEmpty, current.duration != nil else { return readyMovieURL(for: current) }
+            scheduleMovieRender(current, montage: montage, delayed: false)
+        }
+    }
+
+    /// At launch: the edited animations whose render is missing or outdated get it again.
+    private func resumeMovieRenders() {
+        for item in items where item.kind == .animation && item.duration != nil && movieRenders[item.id] == nil {
+            let montage = self.montage(for: item)
+            guard !montage.isEmpty, readyMovieURL(for: item) == nil else { continue }
+            scheduleMovieRender(item, montage: montage, delayed: true)
+        }
+    }
+
+    /// Renders after 1.5 s, or at once when `delayed` is false, once the
+    /// previous encoder of this animation has ended.
+    private func scheduleMovieRender(_ item: CaptureItem, montage: AnimationMontage, delayed: Bool) {
+        stopMovieRender(item.id)
+        movieRenderToken += 1
+        let token = movieRenderToken
+        let id = item.id
+        let previous = movieEncoders[id]?.task
+        let original = fileURL(for: item)
+        let delay = Task<Void, Never> {
+            if delayed { try? await Task.sleep(nanoseconds: Self.movieRenderDelay) }
+        }
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await delay.value
+            guard let self, !Task.isCancelled, self.movieRenders[id]?.token == token,
+                  let current = self.items.first(where: { $0.id == id }) else { return }
+            let folder = self.renderedFolderURL(id)
+            let temporary = self.renderingURL(for: current)
+            let fm = FileManager.default
+            do {
+                if !fm.fileExists(atPath: folder.path) {
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: false,
+                                           attributes: [.posixPermissions: 0o700])
+                }
+                self.movieRenderProgress[id] = 0
+                let report: @Sendable (Double) -> Void = { [weak self] value in
+                    Task { @MainActor in
+                        guard let self, self.movieRenders[id]?.token == token else { return }
+                        self.movieRenderProgress[id] = value
+                    }
+                }
+                let start = Date()
+                try await AnimationExporter.writeMovie(movie: original, montage: montage, to: temporary,
+                                                       progress: report)
+                try Task.checkCancellation()
+                guard self.movieRenders[id]?.token == token else { throw CancellationError() }
+                try self.storeMovieRender(id, montage: montage, from: temporary)
+                Log.screenshot.info("montage render done in \(Date().timeIntervalSince(start)) s")
+            } catch is CancellationError {
+                try? fm.removeItem(at: temporary)
+            } catch {
+                try? fm.removeItem(at: temporary)
+                Log.screenshot.error("montage render failed: \(String(describing: error), privacy: .public)")
+            }
+            if self.movieRenders[id]?.token == token {
+                self.movieRenders[id] = nil
+                self.movieRenderProgress[id] = nil
+            }
+            if self.movieEncoders[id]?.token == token { self.movieEncoders[id] = nil }
+            self.prune()
+        }
+        movieRenders[id] = MovieRender(token: token, task: task, delay: delay)
+        movieEncoders[id] = (token, task)
+    }
+
+    /// Stops the pending render: its encoder is cancelled, and the next render waits for its end.
+    private func stopMovieRender(_ id: UUID) {
+        guard let pending = movieRenders[id] else { return }
+        pending.delay.cancel()
+        pending.task.cancel()
+        movieRenders[id] = nil
+        movieRenderProgress[id] = nil
+    }
+
+    /// Moves the edited movie into place, then writes the copy of its montage:
+    /// rendered/ is up to date only once both are there. Never recreates a deleted folder.
+    private func storeMovieRender(_ id: UUID, montage: AnimationMontage, from temporary: URL) throws {
+        guard let index = items.firstIndex(where: { $0.id == id }),
+              montage == self.montage(for: items[index]) else { throw CancellationError() }
+        let item = items[index]
+        let fm = FileManager.default
+        let destination = renderedURL(for: item)
+        let copy = renderedMontageURL(id)
+        try? fm.removeItem(at: copy)
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: temporary)
+        } else {
+            try fm.moveItem(at: temporary, to: destination)
+        }
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        try JSONEncoder().encode(montage).write(to: copy, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
+        items[index].byteSize = Self.folderSize(folderURL(id))
+        scheduleSave()
+    }
+
+    /// The thumbnail at the montage's start, or as at recording for an empty one.
+    /// A newer montage written meanwhile wins: this one is dropped.
+    private func refreshMovieThumbnail(_ item: CaptureItem, montage: AnimationMontage, duration: Double) {
+        let movie = fileURL(for: item)
+        let time = montage.isEmpty ? nil : montage.timeline(duration: duration).kept.first?.lowerBound
+        let id = item.id
+        Task { [weak self] in
+            let png = try? await AnimationExporter.thumbnail(movie: movie, maxPixels: Self.thumbnailMaxPixels, at: time)
+            guard let self, let png, let index = self.items.firstIndex(where: { $0.id == id }),
+                  self.montage(for: self.items[index]) == montage else { return }
+            let url = self.thumbnailURL(for: self.items[index])
+            do {
+                try png.write(to: url, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            } catch {
+                Log.screenshot.error("thumbnail refresh failed: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            // A replaced element tells the window to drop its cached thumbnail.
+            self.items[index].byteSize = Self.folderSize(self.folderURL(id))
+            self.scheduleSave()
+        }
     }
 }

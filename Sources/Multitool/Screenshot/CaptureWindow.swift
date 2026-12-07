@@ -224,9 +224,12 @@ final class CaptureWindowModel: ObservableObject {
     private(set) var cursor: UUID?
     private var anchor: UUID?
     private var previewID: UUID?
-    /// The loop of `player`, and the animation it plays.
+    /// The loop of `player`, the animation it plays and the montage it plays it with.
     private var looper: AVPlayerLooper?
     private var playerID: UUID?
+    private var playerMontage: AnimationMontage?
+    /// Tells the composition of the current player from a late one.
+    private var playerToken = 0
     private var exportTask: Task<Void, Never>?
     /// Tells a late progress report of a finished export from the current one.
     private var exportToken = 0
@@ -242,6 +245,9 @@ final class CaptureWindowModel: ObservableObject {
         store.$items
             .sink { [weak self] items in self?.storeChanged(items) }
             .store(in: &cancellables)
+        store.$movieRenderProgress
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     private func storeChanged(_ items: [CaptureItem]) {
@@ -255,6 +261,11 @@ final class CaptureWindowModel: ObservableObject {
         if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
         if let cursor, !ids.contains(cursor) { self.cursor = nil }
         if let anchor, !ids.contains(anchor) { self.anchor = nil }
+        // A new montage of the animation playing: the player takes it.
+        if let animation = selectedAnimation, player != nil, playerID == animation.id,
+           store.montage(for: animation) != playerMontage {
+            loadPlayer(for: animation)
+        }
     }
 
     /// "Aujourd'hui", "Hier", then the date, newest day first.
@@ -297,6 +308,16 @@ final class CaptureWindowModel: ObservableObject {
 
     /// The annotated file when there is one, else the original.
     func exportURL(for item: CaptureItem) -> URL { store.exportURL(for: item) }
+
+    /// What a drag hands out: nil for an edited animation whose render isn't ready.
+    func dragURL(for item: CaptureItem) -> URL? {
+        item.kind == .animation ? store.readyMovieURL(for: item) : store.exportURL(for: item)
+    }
+
+    /// The render of the selected edited animation, 0 to 1, while it encodes.
+    var renderProgress: Double? {
+        selectedAnimation.flatMap { store.movieRenderProgress[$0.id] }
+    }
 
     func thumbnail(for item: CaptureItem) -> NSImage? {
         let key = item.id as NSUUID
@@ -366,12 +387,22 @@ final class CaptureWindowModel: ObservableObject {
 
     /// 1 capture: PNG and TIFF data plus the file URL. Several: the file URLs.
     /// The annotated files, once their pending render is written.
+    /// An edited animation waits for its rendered movie, and is never replaced by the original.
     func copySelectionAndClose() {
         editor.commitText()
         let chosen = selectedItems
         guard !chosen.isEmpty else { return }
+        // A movie render next to the GIF encoder would add to its memory peak.
+        if exportTask != nil, chosen.contains(where: { $0.kind == .animation }) {
+            NSSound.beep()
+            return
+        }
         Task {
             for item in chosen { await store.flush(item) }
+            if chosen.contains(where: { $0.kind == .animation && store.readyMovieURL(for: $0) == nil }) {
+                NSSound.beep()
+                return
+            }
             copy(chosen)
             onClose()
         }
@@ -438,7 +469,7 @@ final class CaptureWindowModel: ObservableObject {
     /// The save panel of 1 animation: MP4 or GIF, with the weight before the export.
     private func saveAnimation(_ item: CaptureItem, in window: NSWindow) {
         let movie = store.fileURL(for: item)
-        let choice = AnimationExportChoice(item: item, movie: movie)
+        let choice = AnimationExportChoice(item: item, movie: movie, montage: store.montage(for: item))
         let panel = NSSavePanel()
         let base = (item.fileName as NSString).deletingPathExtension
         panel.nameFieldStringValue = base + "." + choice.format.fileExtension
@@ -470,11 +501,19 @@ final class CaptureWindowModel: ObservableObject {
     }
 
     /// Writes the name confirmed by the panel, which already asked before replacing.
+    /// MP4: the recorded movie, or the rendered one once ready. GIF: from the
+    /// recorded movie, with the montage the panel estimated.
     private func exportAnimation(_ item: CaptureItem, movie: URL, choice: AnimationExportChoice, to url: URL) {
         let options = choice.gif
+        let montage = choice.montage
         guard choice.format == .gif else {
             // Up to 600 MB, maybe to another volume: off the main actor.
             Task {
+                guard let movie = await store.editedMovieURL(for: item) else {
+                    Log.screenshot.error("export failed: no rendered movie")
+                    NSSound.beep()
+                    return
+                }
                 do {
                     try await Task.detached(priority: .userInitiated) {
                         try AnimationExporter.copyMovie(movie, to: url)
@@ -501,8 +540,8 @@ final class CaptureWindowModel: ObservableObject {
                 // A cancelled estimate ends its encoding first: 2 encoders at once would double the peak.
                 await choice.finish()
                 try Task.checkCancellation()
-                try await AnimationExporter.writeGIF(movie: movie, scale: item.scale, options: options, to: url,
-                                                     progress: report)
+                try await AnimationExporter.writeGIF(movie: movie, montage: montage, scale: item.scale,
+                                                     options: options, to: url, progress: report)
                 Log.screenshot.info("GIF export done")
             } catch is CancellationError {
                 Log.screenshot.info("GIF export cancelled")
@@ -576,17 +615,39 @@ final class CaptureWindowModel: ObservableObject {
         if player.rate == 0 { player.play() } else { player.pause() }
     }
 
-    /// Plays the animation from its start, in a loop, unless it already plays.
+    /// Plays the animation from its start, in a loop, unless it already plays
+    /// with the same montage. An edited one plays its composition.
     private func loadPlayer(for item: CaptureItem) {
-        guard player == nil || playerID != item.id else { return }
+        let montage = store.montage(for: item)
+        guard player == nil || playerID != item.id || playerMontage != montage else { return }
         releasePlayer()
         let queue = AVQueuePlayer()
         queue.isMuted = true
         queue.preventsDisplaySleepDuringVideoPlayback = false
-        looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: store.fileURL(for: item)))
         playerID = item.id
+        playerMontage = montage
         player = queue
-        queue.play()
+        let url = store.fileURL(for: item)
+        guard !montage.isEmpty, let duration = item.duration else {
+            looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
+            queue.play()
+            return
+        }
+        playerToken += 1
+        let token = playerToken
+        let timeline = montage.timeline(duration: duration)
+        Task { [weak self] in
+            do {
+                let composition = try await timeline.composition(of: AVURLAsset(url: url))
+                // An immutable copy: the player never sees the composition change.
+                let asset: AVAsset = composition.copy() as? AVComposition ?? composition
+                guard let self, self.playerToken == token, self.player === queue else { return }
+                self.looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(asset: asset))
+                queue.play()
+            } catch {
+                Log.screenshot.error("montage composition failed: \(String(describing: error), privacy: .public)")
+            }
+        }
     }
 
     /// On a selection change, a hide, a close, and before the animation is deleted.
@@ -595,6 +656,8 @@ final class CaptureWindowModel: ObservableObject {
         looper?.disableLooping()
         looper = nil
         playerID = nil
+        playerMontage = nil
+        playerToken += 1
         if player != nil { player = nil }
     }
 

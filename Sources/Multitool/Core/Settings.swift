@@ -118,6 +118,10 @@ final class Settings: ObservableObject {
     @Published var screenshotGIFWidth: Double = 1 {
         didSet { defaults.set(screenshotGIFWidth, forKey: "screenshot.gifWidth") }
     }
+    /// Seconds between 2 GIF images: 0.04, 0.08, 0.10 or 0.20.
+    @Published var screenshotGIFFrameStep: Double = 0.08 {
+        didSet { defaults.set(screenshotGIFFrameStep, forKey: "screenshot.gifFrameStep") }
+    }
     /// 0 = keep forever.
     @Published var screenshotRetentionDays: Int = 30 {
         didSet { defaults.set(screenshotRetentionDays, forKey: "screenshot.retentionDays") }
@@ -203,6 +207,10 @@ final class Settings: ObservableObject {
         if let v = defaults.object(forKey: "screenshot.gifWidth") as? Double {
             // The nearest of the 3 widths the export offers.
             screenshotGIFWidth = AnimationExporter.gifWidthFractions.min { abs($0 - v) < abs($1 - v) } ?? 1
+        }
+        if let v = defaults.object(forKey: "screenshot.gifFrameStep") as? Double {
+            // The nearest of the 4 steps the export offers.
+            screenshotGIFFrameStep = AnimationExporter.gifFrameSteps.min { abs($0 - v) < abs($1 - v) } ?? 0.08
         }
         if let v = defaults.object(forKey: "screenshot.retentionDays") as? Int { screenshotRetentionDays = max(0, v) }
         if let v = defaults.object(forKey: "screenshot.maxGigabytes") as? Int { screenshotMaxGigabytes = max(0, v) }

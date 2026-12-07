@@ -329,4 +329,55 @@ Elles l'emportent sur les sections 3.1 à 3.7 quand elles les contredisent.
 
 ## 8. Mesures et décisions prises pendant la réalisation
 
-À remplir pendant la réalisation.
+### Passe A : mesures
+
+Mesuré par `--montage-demo` avec `--record-seconds 20`, le 7 décembre 2026. L'autorisation
+Enregistrement de l'écran était accordée au binaire construit. L'écran principal est à
+l'échelle 1 : l'animé fait 640 × 400 pixels, d = 20,04 s.
+
+- **Contrôles de `MontageTimeline`.** 32 passés, 0 échec. Les 13 contrôles de la section 5
+  passent.
+- **Débit du rendu.** Original : 34,6 kbit/s (86 582 octets). Rendu d'un montage sans coupe
+  à vitesse 1 (rognures de 0,5 s) : 35,3 kbit/s, soit 1,02 fois l'original.
+  `AVAssetExportSession` est gardée, sans passer à `AVAssetReader` et `AVAssetWriter`. Ce
+  rendu prend 0,04 s pour 19 s de film : d'après ce temps, la session recopie les images
+  sans les réencoder.
+- **MP4 monté.** 9,04 s pour 9,02 s attendues. Rendu en 0,60 s (coupe et vitesse 2, donc
+  réencodé à 30 images par seconde), 78 565 octets.
+- **GIF à 10 images par seconde.** 91 images pour 90,2 attendues, 640 × 400 px. Écart
+  d'estimation : 0 %, car le GIF a moins de 144 images et l'estimation l'encode en entier.
+  Écrit en 0,44 s.
+- **GIF à 25 images par seconde.** 226 images pour 225,5 attendues, 640 × 400 px. Écart
+  d'estimation : +5,3 %, par les 3 échantillons de 48 images posés sur le temps monté.
+  Écrit en 0,80 s.
+- **Remise à vide.** `montage.json` et `rendered/` sont retirés, et l'export MP4 pèse
+  86 582 octets, exactement l'original.
+- **Relance au chargement.** Un rendu retiré à la main est refait au lancement suivant
+  (0,75 s), et un `rendered/.<fileName>.tmp` laissé là est supprimé.
+
+### Passe A : décisions prises seul
+
+- `GIFOptions` porte le pas et devient `Hashable` : les estimations sont gardées par couple
+  (largeur, pas). `gifFrameCount(duration:frameStep:)` et `gifFitsBudget` reçoivent la
+  durée montée, `estimateGIFBytes` et `writeGIF` reçoivent le montage.
+- `exportURL(for:)` d'un animé monté dont le rendu n'est pas prêt rend le chemin du rendu,
+  absent, et jamais l'original. Les appelants passent avant par `readyMovieURL` ou
+  `editedMovieURL`.
+- `flush(_:)` d'un animé attend `editedMovieURL` : la copie et l'enregistrement de
+  plusieurs captures attendent ainsi le rendu sans autre changement.
+- `⌘C` d'un animé monté dont le rendu échoue fait un bip et laisse la fenêtre ouverte.
+- `setMontage` avec le montage déjà enregistré ne touche ni au rendu ni à la vignette.
+- La vignette d'un animé monté est l'image du début du montage. Remis à vide, l'animé
+  reprend la vignette de la 0.10.0 (à 1 s, ou à mi-durée).
+- Le lecteur se recharge quand le montage de l'animé affiché change. Si la composition
+  échoue, l'erreur est écrite dans le log et le lecteur reste vide : il ne montre jamais
+  l'original à la place du montage.
+- Le panneau d'export, en MP4 sur un animé monté, lance le rendu sans délai pour afficher
+  le poids exact.
+- La fenêtre affiche « Rendu du montage… n % » quand aucun export GIF n'est en cours.
+- Le glisser est refusé dès qu'un des animés glissés n'a pas son rendu prêt.
+- Les clés absentes de `montage.json` prennent leur valeur par défaut. Une rognure de
+  moins d'1 ms à une extrémité ne compte pas.
+- `--montage-demo` écrit aussi `<nom> rognures.mp4` pour la mesure du débit. À la fin, il
+  remet le montage et ouvre la fenêtre sur l'animé monté, pour le `--snapshot` de la
+  passe B. `RecordDemo.run` est coupé en `record` puis export, pour être repris.
