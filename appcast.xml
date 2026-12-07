@@ -3,6 +3,15 @@
   <channel>
     <title>Multitool</title>
     <item>
+      <title>Multitool 0.11.0</title>
+      <pubDate>Mon, 07 Dec 2026 09:26:16 GMT</pubDate>
+      <sparkle:version>48</sparkle:version>
+      <sparkle:shortVersionString>0.11.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Captures : montage d&#x27;un animé. Coupes au début, à la fin et au milieu, vitesse de 0,5× à 4×, images par seconde du GIF au choix. L&#x27;enregistrement d&#x27;origine n&#x27;est jamais modifié.</li></ul>]]></description>
+      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/844812033" type="application/octet-stream" sparkle:edSignature="bOZxc6/v5FVGori7rnHm04awGY8XyfehIvqLTbx2+MIpg1AYP+wsXwgnEw92DlL3H25X1ix2EenUd4DuVDVbCA==" length="3762370"/>
+    </item>
+    <item>
       <title>Multitool 0.10.0</title>
       <pubDate>Sun, 06 Dec 2026 19:53:49 GMT</pubDate>
       <sparkle:version>43</sparkle:version>
@@ -82,15 +91,6 @@
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul><li>Corrige le plantage quand Window Mover déplace ou redimensionne une fenêtre de Multitool (moniteur, réglages).</li></ul>]]></description>
       <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/758634721" type="application/octet-stream" sparkle:edSignature="CqrvbYgnt6r1n+8kMpuLpfrCM7pPyrPV/L0Sd2QIpHgq74iXZEWrqpgXrbTUknm7A1RAhbkgkMD61m1HrVs0DA==" length="2711243"/>
-    </item>
-    <item>
-      <title>Multitool 0.3.1</title>
-      <pubDate>Tue, 17 Nov 2026 09:14:08 GMT</pubDate>
-      <sparkle:version>10</sparkle:version>
-      <sparkle:shortVersionString>0.3.1</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Corrige le plantage du moniteur, au redimensionnement de la fenêtre ou spontané.</li><li>Après une mise à jour, le service de lecture se relance seul : le moniteur ne reste plus en lecture limitée.</li></ul>]]></description>
-      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/758377746" type="application/octet-stream" sparkle:edSignature="are1SXluiXM/MS3BsXSJfBIv1exxpwXI/0CYWDxick0WjvVjvI+AIl8zVlxroF7VX/aM436/oIyaw0xZ0jYUAg==" length="2709665"/>
     </item>
   </channel>
 </rss>
