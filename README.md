@@ -17,7 +17,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Partage de zone | en place | Diffuse une zone de l'écran dans une fenêtre invisible que Teams, Zoom ou Meet peuvent partager. |
 | Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
-| Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte), enregistrement animé d'une zone, lu en boucle dans la galerie et exporté en MP4 ou en GIF. Module désactivé par défaut. Le montage des animés suit dans le lot suivant. |
+| Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte), enregistrement animé d'une zone, lu en boucle dans la galerie, monté (rognures, passages retirés, vitesse) sans toucher à l'original et exporté en MP4 ou en GIF. Module désactivé par défaut. |
 
 Le détail des modules prévus et l'ordre de réalisation sont dans
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -42,14 +42,26 @@ Le détail des modules prévus et l'ordre de réalisation sont dans
   l'animé. Le même raccourci ou l'icône rouge de la barre des menus, qui affiche le temps
   écoulé, arrête l'enregistrement, et l'arrêt est automatique à 10 minutes. L'animé entre
   dans la galerie avec sa durée et y tourne en boucle : Espace met en pause et relance.
-  ⌘C copie le fichier MP4, qui se colle comme pièce jointe dans Teams ou dans le Finder.
-  ⌘S propose MP4 ou GIF avec le poids avant l'export : exact pour le MP4, estimé pour le
-  GIF (12,5 images par seconde, 3 largeurs, 60 secondes au plus). Une largeur qui
-  demanderait trop de mémoire à l'encodeur est grisée. L'export GIF se suit dans
-  la barre d'actions et s'annule. Le module est désactivé par défaut, car macOS tient
-  ces raccourcis tant qu'ils ne sont pas libérés dans Réglages Système. Multitool
-  prévient dans sa page de réglages et n'écrit pas dans les raccourcis de macOS.
-  Demande l'autorisation **Enregistrement de l'écran**.
+  Le module est désactivé par défaut, car macOS tient ces raccourcis tant qu'ils ne sont
+  pas libérés dans Réglages Système. Multitool prévient dans sa page de réglages et
+  n'écrit pas dans les raccourcis de macOS. Demande l'autorisation **Enregistrement de
+  l'écran**.
+- **Montage d'un animé** : sous le lecteur, la bande de montage montre tout
+  l'enregistrement en vignettes. Ses 2 poignées rognent le début et la fin. Un glisser
+  dans la bande choisit un passage, que « Retirer le passage » ou ⌫ retire, et un clic
+  place la lecture. Les parties retirées restent visibles, hachurées : un clic ou une
+  sélection dessus active « Rétablir le passage ». La vitesse vaut 0,5×, 1×, 1,5×, 2× ou
+  4× pour tout l'animé. ⌘Z et ⇧⌘Z annulent et rétablissent, « Réinitialiser » rend
+  l'enregistrement. La ligne sous la bande affiche la durée montée sur la durée
+  enregistrée, et la galerie la durée montée. L'original n'est jamais modifié : l'animé
+  monté est rendu en tâche de fond, 1,5 seconde après le dernier changement.
+- **Export d'un animé** : ⌘C copie le fichier MP4, qui se colle comme pièce jointe dans
+  Teams ou dans le Finder. ⌘S propose MP4 ou GIF avec le poids avant l'export : exact
+  pour le MP4, estimé pour le GIF (25, 12,5, 10 ou 5 images par seconde, 3 largeurs,
+  60 secondes montées au plus). Une combinaison de largeur et d'images par seconde qui
+  demanderait trop de mémoire à l'encodeur est grisée. ⌘C, ⌘S et le glisser donnent
+  l'animé monté : ⌘C et ⌘S attendent la fin du rendu, le glisser est refusé tant qu'il
+  n'est pas prêt. L'export GIF se suit dans la barre d'actions et s'annule.
 
 ## Construire et installer
 
@@ -177,7 +189,13 @@ Sources/MultitoolHelper/  service privilégié (daemon launchd) : lecture, coupe
 - Captures d'écran : `~/Library/Application Support/Multitool/Captures/`, un dossier par capture
   et un index. Elles restent sur le disque quand le module est coupé. Une capture annotée
   garde ses formes dans `edits.json` et l'image aplatie dans `rendered/`, sous le nom de
-  la capture : c'est elle que donnent la copie, le glisser et l'export.
+  la capture : c'est elle que donnent la copie, le glisser et l'export. Un animé monté
+  garde son montage dans `montage.json` (début, fin, passages retirés et vitesse, en
+  secondes de l'enregistrement) et le MP4 monté dans `rendered/`, avec
+  `rendered/montage.json`, la copie du montage rendu : un rendu dont la copie diffère
+  du montage est refait. « Réinitialiser » retire les 2. Le panneau d'export retient la
+  largeur du GIF et ses images par seconde (réglages `screenshot.gifWidth` et
+  `screenshot.gifFrameStep`, 0,08 seconde entre 2 images par défaut).
 - Les événements clavier que Multitool envoie lui-même (le ⌘V du presse-papiers)
   portent une marque que les autres modules laissent passer (`SyntheticEvents`).
 - Inversion ⌘ / ⌥ : Multitool écrit le réglage que macOS range sous

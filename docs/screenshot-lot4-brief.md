@@ -322,6 +322,16 @@ Elles l'emportent sur les sections 3.1 à 3.7 quand elles les contredisent.
   possible.
 - `⌘C` juste après un montage, puis `⌘V` dans Teams : le MP4 monté arrive.
 - « Réinitialiser » rend l'animé enregistré.
+- Pendant le glisser d'une poignée : le lecteur se met en pause et montre l'image de
+  l'enregistrement sous la poignée. Au lâcher, il reprend 1 s avant le point modifié.
+- Cliquer dans une partie hachurée, puis « Rétablir le passage » : le passage revient.
+  Même chose sur la partie rognée au début ou à la fin.
+- Sélectionner un passage, `⌫`, puis `⌘Z` et `⇧⌘Z`.
+- Glisser une poignée au-delà de l'autre : elle s'arrête à 0,2 s de l'autre.
+- Rétrécir la fenêtre au minimum : les boutons sous la bande passent en symboles, sans
+  chevauchement.
+- Glisser l'animé vers le Finder juste après un montage : refusé tant que le rendu n'est
+  pas prêt, accepté ensuite.
 
 ## 7. Mineurs notés, sans correction
 
@@ -381,3 +391,61 @@ l'échelle 1 : l'animé fait 640 × 400 pixels, d = 20,04 s.
 - `--montage-demo` écrit aussi `<nom> rognures.mp4` pour la mesure du débit. À la fin, il
   remet le montage et ouvre la fenêtre sur l'animé monté, pour le `--snapshot` de la
   passe B. `RecordDemo.run` est coupé en `record` puis export, pour être repris.
+
+### Passe B : mesures
+
+Mesuré par `--montage-demo` avec `--record-seconds 6` puis `20`, et `--snapshot`, le
+7 décembre 2026. L'autorisation Enregistrement de l'écran était accordée au binaire
+construit.
+
+- **Contrôles.** `timeline checks` : 32 passés, 0 échec. La démo compte 23 contrôles,
+  tous passés : les 13 de la passe A et 10 de l'éditeur (chargement, vitesse, annuler,
+  rétablir, `⌫` sans sélection, passage retiré, clic dans la coupe, rétablissement,
+  2 annulations, montage refusé sans entrée dans la pile).
+- **Reprise après un montage.** Sur 20 s, la coupe posée par l'éditeur fait reprendre le
+  lecteur à 0,50 s du temps monté, 1 s avant la jointure. 1 s plus tard, il est à 1,14 s :
+  la recherche est faite, sinon il serait vers 0,64 s.
+- **Capture de la fenêtre.** Prise 3 s après la fin du rendu. Elle montre la bande sous le
+  lecteur, sur sa largeur de 640 points, 8 vignettes, les parties retirées assombries et
+  hachurées au début, au milieu et à la fin, les 2 poignées et le cadre entre elles, la
+  tête de lecture, puis la ligne « Retirer le passage », « Rétablir le passage », « 2× »,
+  « Réinitialiser » et « 0:09 sur 0:20 ». L'image du lecteur y est noire, comme prévu.
+  Un essai non gardé a aussi montré, pendant un glisser simulé par l'éditeur, l'image de
+  l'enregistrement au-dessus du lecteur et la sélection dans la bande.
+
+### Passe B : décisions prises seul
+
+- La bande est une `NSView` (`MontageStripView`) dans un `NSViewRepresentable` : les
+  glissers lisent la souris en points, et la tête de lecture bouge 30 fois par seconde
+  sans passer par SwiftUI. La ligne de contrôles est en SwiftUI.
+- La bande prend la largeur du lecteur, 480 points au moins quand la place le permet :
+  un petit animé garderait sinon des poignées trop proches.
+- Les vignettes sont produites une fois par animé et par nombre de vignettes (1 par
+  80 points), plutôt que par largeur exacte : un redimensionnement de la fenêtre ne
+  relance pas la production à chaque point. Chaque vignette remplit sa case, coupée.
+- Un montage validé fait reprendre la lecture 1 s avant le temps monté du point modifié
+  (début, fin, passage retiré ou rétabli), pour voir la jointure. La vitesse, annuler,
+  rétablir et « Réinitialiser » gardent l'image en cours.
+- Les poignées ne se croisent pas : pendant le glisser, chacune s'arrête à
+  `minimumKept` (0,2 s) de l'autre.
+- « Rétablir le passage » rend aussi la partie rognée au début ou à la fin quand le clic
+  ou la sélection y tombe. Une sélection sur plusieurs parties retirées en rend 1 par
+  clic.
+- `selection` n'est écrite dans l'éditeur qu'au lâcher. Pendant le glisser, seule la
+  bande change, et l'éditeur ne reçoit que le temps de l'image à montrer.
+- L'éditeur reçoit en plus de son interface : `lastClick`, `click(at:)`, `select(_:)`,
+  `scrub(_:)`, `abandonGestures()`, `restorableTime`, et 3 fonctions posées par la
+  fenêtre (`onResume`, `onScrub`, `onSeek`). L'image montrée pendant un glisser vient de
+  `MontagePreview` : 1 image décodée à la fois, la dernière demandée gagne, 1280 pixels
+  au plus.
+- Après un glisser, le lecteur ne repart que s'il jouait avant.
+- La fermeture de la fenêtre oublie l'historique du montage, comme celui des annotations.
+  La fenêtre cachée le garde.
+- Fenêtre étroite : les boutons de la ligne passent en symboles, avec leur bulle d'aide
+  et leur libellé VoiceOver.
+- La tête de lecture fait 4 points avec un bord sombre, lisible sur une vignette claire.
+  Elle est cachée pendant un glisser.
+- `esc` ferme toujours la fenêtre, même avec un passage sélectionné : rien n'a changé.
+- `--montage-demo` déroule les contrôles de l'éditeur après l'ouverture de la fenêtre
+  et finit sur le montage de la démo. Avec `--snapshot`, la capture attend la fin du
+  rendu puis 3 s pour les vignettes, au lieu des 12 s habituelles.

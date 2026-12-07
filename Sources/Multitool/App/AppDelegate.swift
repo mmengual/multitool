@@ -105,14 +105,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // fixed cases, records like `--record-demo`, edits the recording (trims of 0.5 s,
         // a cut of 1 s in the middle, speed 2), waits for its render, exports the edited
         // MP4 and its GIF at 10 and 25 images per second to <folder>, resets the montage,
-        // exports the MP4 again, edits it once more and opens the window on it.
+        // exports the MP4 again, edits it once more, opens the window on it and runs the
+        // montage editor there (speed, undo, redo, a passage removed and restored, a refused
+        // montage). With `--snapshot`, the snapshot waits for the render and the band.
         // Every check is written to the log. Delete the capture afterwards.
-        if let i = args.firstIndex(of: "--montage-demo"),
-           args.indices.contains(i + 1) {
+        let snapshotPath = args.firstIndex(of: "--snapshot")
+            .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+        let montageDemo = args.firstIndex(of: "--montage-demo").flatMap { args.indices.contains($0 + 1) ? $0 : nil }
+        if let i = montageDemo {
             let folder = URL(fileURLWithPath: args[i + 1], isDirectory: true)
             let seconds = args.firstIndex(of: "--record-seconds")
                 .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 3
-            Task { await MontageDemo.run(seconds: max(3, seconds), exportFolder: folder) }
+            Task { await MontageDemo.run(seconds: max(3, seconds), exportFolder: folder, snapshot: snapshotPath) }
         }
         if args.contains("--monitor") { MonitorWindowController.shared.show() }
         // `--monitor-startup`: same, on the Démarrage tab.
@@ -135,15 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         // `--snapshot <file.png>`: after 12 s, draws the frontmost window into a PNG
-        // (no Screen Recording permission needed, it is our own window).
-        if let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
-            let path = args[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
-                guard let view = NSApp.windows.first(where: { $0.isVisible && $0.level == .normal })?.contentView,
-                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-                view.cacheDisplay(in: view.bounds, to: rep)
-                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-            }
+        // (no Screen Recording permission needed, it is our own window). With
+        // `--montage-demo`, once its window shows the edited animation instead.
+        if let path = snapshotPath, montageDemo == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { WindowSnapshot.write(to: path) }
         }
         if args.contains("--update-in-background") { UpdateController.shared.checkInBackground() }
         if args.contains("--popover") {
@@ -498,11 +497,24 @@ enum RecordDemo {
     }
 }
 
+/// `--snapshot`: the frontmost window drawn into a PNG.
+@MainActor
+enum WindowSnapshot {
+    @discardableResult
+    static func write(to path: String) -> Bool {
+        guard let view = NSApp.windows.first(where: { $0.isVisible && $0.level == .normal })?.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
+}
+
 /// `--montage-demo`: the record demo's recording, edited, rendered and exported,
 /// each check of the lot 4 brief written to the log as PASS or FAIL.
 @MainActor
 enum MontageDemo {
-    static func run(seconds: Double, exportFolder folder: URL) async {
+    static func run(seconds: Double, exportFolder folder: URL, snapshot: String?) async {
         let (passed, failed) = timelineChecks()
         Log.screenshot.info("montage demo: timeline checks: \(passed) passed, \(failed) failed")
         var results: [Bool] = [failed == 0]
@@ -635,11 +647,76 @@ enum MontageDemo {
 
             // Edited again: the window opens on the edited animation.
             store.setMontage(kept, for: item)
+            CaptureWindowController.shared.show(selecting: item.id)
+            await editorChecks(item: item, kept: kept, duration: d, check: check)
         } catch {
             check("export", false, String(describing: error))
         }
         finish(results)
-        CaptureWindowController.shared.show(selecting: item.id)
+        guard let snapshot else { return }
+        // The render done, the band's thumbnails and the player's composition get their time.
+        let ready = await store.editedMovieURL(for: item) != nil
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        let written = WindowSnapshot.write(to: snapshot)
+        Log.screenshot.info("montage demo: snapshot \(written ? "written" : "FAILED", privacy: .public), render ready \(ready)")
+    }
+
+    /// Pass B: the window's montage editor on the edited animation. Ends on `kept`.
+    private static func editorChecks(item: CaptureItem, kept: AnimationMontage, duration d: Double,
+                                     check: (String, Bool, String) -> Void) async {
+        let store = CaptureStore.shared
+        let model = CaptureWindowController.shared.model
+        let editor = model.montageEditor
+        func stored() -> AnimationMontage {
+            store.items.first { $0.id == item.id }.map { store.montage(for: $0) } ?? AnimationMontage()
+        }
+        check("editor loaded", editor.item?.id == item.id && editor.montage == kept && !editor.canUndo,
+              "montage of the animation, empty history")
+
+        editor.setSpeed(4)
+        let edited = store.items.first { $0.id == item.id }?.editedDuration ?? 0
+        check("editor speed", editor.montage.speed == 4 && stored().speed == 4 && editor.canUndo
+                && abs(edited - kept.timeline(duration: d).duration / 2) < 1e-6,
+              "speed 4 saved, edited duration \(edited) s")
+        editor.undo()
+        check("editor undo", editor.montage == kept && stored() == kept && editor.canRedo && !editor.canUndo,
+              "back to speed \(stored().speed)")
+        editor.redo()
+        check("editor redo", editor.montage.speed == 4 && stored().speed == 4 && editor.canUndo && !editor.canRedo,
+              "speed \(stored().speed)")
+        editor.undo()
+
+        // A passage of the first kept range removed, then restored by a click in it.
+        let first = kept.timeline(duration: d).kept[0]
+        let third = (first.upperBound - first.lowerBound) / 3
+        let passage = (first.lowerBound + third)...(first.upperBound - third)
+        editor.removeSelection()
+        check("editor nothing selected", editor.montage == kept && editor.canRedo,
+              "⌫ without a selection does nothing")
+        editor.select(passage)
+        editor.removeSelection()
+        check("editor cut", stored().cuts.count == kept.cuts.count + 1 && editor.selection == nil && editor.canUndo,
+              "\(stored().cuts.count) cuts saved")
+        // The player reloads and resumes 1 s before the joint of the new cut.
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let joint = stored().timeline(duration: d).editedTime(ofMovieTime: passage.lowerBound) ?? 0
+        let now = model.player?.currentTime().seconds ?? -1
+        Log.screenshot.info("montage demo: player at \(now) s 1 s after the cut, resumed from \(max(0, joint - 1)) s")
+        let middle = (passage.lowerBound + passage.upperBound) / 2
+        editor.click(at: middle)
+        check("editor restorable", editor.restorableTime == middle, "a click in the cut can restore it")
+        editor.restoreCut(at: middle)
+        check("editor restore", stored().cuts.count == kept.cuts.count, "\(stored().cuts.count) cuts saved")
+        editor.undo()
+        editor.undo()
+        check("editor undo twice", editor.montage == kept && stored() == kept && editor.canRedo,
+              "back to the demo's montage")
+
+        // Refused: it would keep less than the minimum. Nothing changes, no undo step.
+        let canUndo = editor.canUndo
+        editor.setEnd(kept.start + AnimationMontage.minimumKept / 4, final: true)
+        check("editor refused", editor.montage == kept && stored() == kept && editor.canUndo == canUndo,
+              "end at \(kept.start + AnimationMontage.minimumKept / 4) s refused")
     }
 
     private static func finish(_ results: [Bool]) {

@@ -52,6 +52,7 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
     func hide() {
         model.editor.commitText()
         model.editor.abandonGestures()
+        model.montageEditor.abandonGestures()
         model.releasePlayer()
         window?.orderOut(nil)
     }
@@ -91,8 +92,9 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         removeKeyMonitor()
         model.releasePlayer()
-        // The text being typed is kept, the undo history starts over.
+        // The text being typed is kept, the undo histories start over.
         model.editor.reset()
+        model.montageEditor.load(nil)
         DockPresence.windowClosed(.captures)
     }
 
@@ -187,18 +189,23 @@ final class CaptureWindowController: NSObject, NSWindowDelegate {
         return true
     }
 
-    /// 1 animation selected: Space plays or pauses, the annotation keys are
-    /// swallowed without effect. nil: the general router decides.
+    /// 1 animation selected: Space plays or pauses, ⌫ removes the selected passage,
+    /// ⌘Z and ⇧⌘Z undo and redo the montage, the annotation keys are swallowed
+    /// without effect. nil: the general router decides.
     private func handleAnimation(_ event: NSEvent, cmd: Bool, plain: Bool) -> Bool? {
+        let montage = model.montageEditor
         switch event.keyCode {
         case 49 where plain: model.togglePlayback(); return true                  // space
         case 53: close(); return true                                             // ⎋
-        case 51 where plain, 117 where plain: return true                         // ⌫ ⌦
+        case 51 where plain, 117 where plain: montage.removeSelection(); return true // ⌫ ⌦
         default: break
         }
         guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return nil }
         if plain, AnnotationTool(key: chars) != nil { return true }
-        if cmd, chars == "z" { return true }                                      // ⌘Z ⇧⌘Z
+        if cmd, chars == "z" {                                                    // ⌘Z ⇧⌘Z
+            if event.modifierFlags.contains(.shift) { montage.redo() } else { montage.undo() }
+            return true
+        }
         return nil
     }
 }
@@ -220,6 +227,8 @@ final class CaptureWindowModel: ObservableObject {
     @Published private(set) var exportProgress: Double?
     /// The annotations of the single selected capture.
     let editor = AnnotationEditor()
+    /// The montage of the single selected animation.
+    let montageEditor = MontageEditor()
     /// The capture the arrows move from, and the end a ⇧ extension starts from.
     private(set) var cursor: UUID?
     private var anchor: UUID?
@@ -230,6 +239,10 @@ final class CaptureWindowModel: ObservableObject {
     private var playerMontage: AnimationMontage?
     /// Tells the composition of the current player from a late one.
     private var playerToken = 0
+    /// Movie time the next player of the same animation starts from, set by the montage editor.
+    private var resumeMovieTime: Double?
+    /// The player played when a drag in the band paused it.
+    private var playedBeforeScrub = false
     private var exportTask: Task<Void, Never>?
     /// Tells a late progress report of a finished export from the current one.
     private var exportToken = 0
@@ -248,6 +261,9 @@ final class CaptureWindowModel: ObservableObject {
         store.$movieRenderProgress
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        montageEditor.onResume = { [weak self] time in self?.resumeMovieTime = time }
+        montageEditor.onScrub = { [weak self] active in self?.scrubChanged(active) }
+        montageEditor.onSeek = { [weak self] time in self?.seek(toMovieTime: time) }
     }
 
     private func storeChanged(_ items: [CaptureItem]) {
@@ -261,6 +277,8 @@ final class CaptureWindowModel: ObservableObject {
         if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
         if let cursor, !ids.contains(cursor) { self.cursor = nil }
         if let anchor, !ids.contains(anchor) { self.anchor = nil }
+        // The montage editor follows the animation, and takes a montage written meanwhile.
+        montageEditor.load(selectedAnimation)
         // A new montage of the animation playing: the player takes it.
         if let animation = selectedAnimation, player != nil, playerID == animation.id,
            store.montage(for: animation) != playerMontage {
@@ -341,9 +359,11 @@ final class CaptureWindowModel: ObservableObject {
         // and the player released.
         if let animation = selectedAnimation {
             editor.load(nil)
+            montageEditor.load(animation)
             loadPlayer(for: animation)
         } else {
             editor.load(selection.count == 1 ? selectedItems.first : nil)
+            montageEditor.load(nil)
         }
     }
 
@@ -615,11 +635,24 @@ final class CaptureWindowModel: ObservableObject {
         if player.rate == 0 { player.play() } else { player.pause() }
     }
 
-    /// Plays the animation from its start, in a loop, unless it already plays
-    /// with the same montage. An edited one plays its composition.
+    /// Plays the animation in a loop, unless it already plays with the same montage.
+    /// An edited one plays its composition. Another animation starts from its start.
+    /// The same one with a new montage resumes 1 s before the point the montage editor
+    /// changed, else where it was.
     private func loadPlayer(for item: CaptureItem) {
         let montage = store.montage(for: item)
         guard player == nil || playerID != item.id || playerMontage != montage else { return }
+        var resume: Double?
+        if let duration = item.duration, playerID == item.id {
+            let timeline = montage.timeline(duration: duration)
+            if let point = resumeMovieTime {
+                resume = max(0, (timeline.editedTime(ofMovieTime: point) ?? 0) - Self.resumeLead)
+            } else if let player, let old = playerMontage {
+                let movieTime = old.timeline(duration: duration).movieTime(ofEditedTime: player.currentTime().seconds)
+                resume = timeline.editedTime(ofMovieTime: movieTime)
+            }
+        }
+        resumeMovieTime = nil
         releasePlayer()
         let queue = AVQueuePlayer()
         queue.isMuted = true
@@ -630,7 +663,7 @@ final class CaptureWindowModel: ObservableObject {
         let url = store.fileURL(for: item)
         guard !montage.isEmpty, let duration = item.duration else {
             looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
-            queue.play()
+            Self.play(queue, from: resume)
             return
         }
         playerToken += 1
@@ -643,11 +676,41 @@ final class CaptureWindowModel: ObservableObject {
                 let asset: AVAsset = composition.copy() as? AVComposition ?? composition
                 guard let self, self.playerToken == token, self.player === queue else { return }
                 self.looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(asset: asset))
-                queue.play()
+                Self.play(queue, from: resume)
             } catch {
                 Log.screenshot.error("montage composition failed: \(String(describing: error), privacy: .public)")
             }
         }
+    }
+
+    /// Seconds of the edited animation shown before the point a montage change resumes from.
+    private static let resumeLead = 1.0
+
+    private static func play(_ queue: AVQueuePlayer, from time: Double?) {
+        if let time, time > 0, time.isFinite {
+            queue.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        queue.play()
+    }
+
+    /// A drag in the montage band pauses the player, its end lets it play on.
+    private func scrubChanged(_ active: Bool) {
+        if active {
+            playedBeforeScrub = (player?.rate ?? 0) != 0
+            player?.pause()
+        } else if playedBeforeScrub {
+            playedBeforeScrub = false
+            player?.play()
+        }
+    }
+
+    /// A click in the band: the player shows the frame of this movie time, or the
+    /// next kept one when it is in a removed part. After the end, nothing.
+    private func seek(toMovieTime time: Double) {
+        guard let player, let item = selectedAnimation, item.id == playerID, let duration = item.duration,
+              let edited = (playerMontage ?? AnimationMontage()).timeline(duration: duration)
+                .editedTime(ofMovieTime: time) else { return }
+        player.seek(to: CMTime(seconds: edited, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     /// On a selection change, a hide, a close, and before the animation is deleted.
@@ -669,6 +732,7 @@ final class CaptureWindowModel: ObservableObject {
         if let animation = selectedAnimation {
             // No annotations on an animation: the player stands in for the canvas.
             editor.load(nil)
+            montageEditor.load(animation)
             previewID = nil
             preview = nil
             previewIsFinal = false
@@ -682,6 +746,7 @@ final class CaptureWindowModel: ObservableObject {
             return
         }
         releasePlayer()
+        montageEditor.load(nil)
         guard selection.count == 1, let item = selectedItems.first else {
             editor.load(nil)
             previewID = nil

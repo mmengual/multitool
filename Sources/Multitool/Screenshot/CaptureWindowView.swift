@@ -11,6 +11,7 @@ private enum Layout {
     static let titleBar: CGFloat = 46 // under the traffic lights
     static let tool: CGFloat = 28
     static let swatch: CGFloat = 16
+    static let bandMinWidth: CGFloat = 480
 }
 
 struct CaptureWindowView: View {
@@ -98,18 +99,32 @@ struct CaptureWindowView: View {
         }
     }
 
-    /// The player, never larger than the animation in points, in its proportions.
-    @ViewBuilder
+    /// The player, never larger than the animation in points, in its proportions,
+    /// and the montage band under it, on its width. A small player gets a band of
+    /// `Layout.bandMinWidth` at least, to keep the handles apart.
     private func animationDetail(_ item: CaptureItem) -> some View {
         let width = Double(item.pixelWidth) / max(item.scale, 1)
         let height = Double(item.pixelHeight) / max(item.scale, 1)
-        if let player = model.player, width > 0, height > 0 {
-            AnimationPlayerView(player: player)
-                .aspectRatio(CGSize(width: width, height: height), contentMode: .fit)
-                .frame(maxWidth: width, maxHeight: height)
+        return GeometryReader { geo in
+            let room = CGSize(width: geo.size.width,
+                              height: max(0, geo.size.height - MontageBandLayout.block - Orbe.Space.s4))
+            let fit = width > 0 && height > 0 ? min(1, room.width / width, room.height / height) : 0
+            let shown = CGSize(width: width * fit, height: height * fit)
+            let bandWidth = min(geo.size.width, max(shown.width, Layout.bandMinWidth))
+            VStack(spacing: Orbe.Space.s4) {
+                Group {
+                    if let player = model.player, fit > 0 {
+                        AnimationPlayerView(player: player)
+                            .overlay { MontagePreviewImage(preview: model.montageEditor.preview) }
+                            .frame(width: shown.width, height: shown.height)
+                    } else {
+                        Color.clear
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            Color.clear
+                MontageBand(editor: model.montageEditor, player: model.player)
+                    .frame(width: bandWidth)
+            }
         }
     }
 

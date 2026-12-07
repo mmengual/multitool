@@ -271,11 +271,18 @@ Découpage en 4 lots :
    30 images par seconde, sans son, lue en boucle dans la fenêtre. Export MP4 par copie
    du fichier, export GIF par l'encodeur de macOS (ImageIO) à 12,5 images par seconde,
    en 3 largeurs, 60 secondes au plus, avec le poids estimé avant l'export.
-4. Montage : coupes, images par seconde, vitesse.
+4. Montage : écrit, à essayer à l'écran. Rognures au début et à la fin, passages retirés
+   au milieu, vitesse de 0,5× à 4× pour tout l'animé, dans une bande de vignettes sous le
+   lecteur, avec annuler et rétablir (50 pas). Images par seconde du GIF au choix à
+   l'export : 25, 12,5, 10 ou 5 (réglage `screenshot.gifFrameStep`). Le montage vit dans
+   `montage.json`, l'animé monté dans `rendered/`, rendu en tâche de fond par
+   `AVAssetExportSession`. L'original n'est jamais modifié. La limite de 60 secondes et
+   le budget du GIF portent sur la durée montée.
 
 Cadrage détaillé du lot 1 : [docs/screenshot-lot1-brief.md](screenshot-lot1-brief.md).
 Cadrage détaillé du lot 2 : [docs/screenshot-lot2-brief.md](screenshot-lot2-brief.md).
 Cadrage détaillé du lot 3 : [docs/screenshot-lot3-brief.md](screenshot-lot3-brief.md).
+Cadrage détaillé du lot 4 : [docs/screenshot-lot4-brief.md](screenshot-lot4-brief.md).
 
 Mesures du lot 3 sur la mire de `--record-demo` (zone de 640 × 400 points) :
 - L'encodeur GIF de macOS n'écrit que ce qui change d'une image à l'autre, et devient
@@ -289,10 +296,20 @@ Mesures du lot 3 sur la mire de `--record-demo` (zone de 640 × 400 points) :
   GIF entier quand aucune ne tient. La même démo exporte alors en 66 %, 422 × 264,
   avec un pic de 1,09 Go.
 
+Mesures du lot 4 sur la même mire, enregistrée 20 secondes, avec rognures de 0,5 s,
+une coupe de 1 s et la vitesse 2 :
+- Un montage de rognures seules, à vitesse 1, est recopié sans réencodage : 0,04 s de
+  rendu, débit 1,02 fois celui de l'original. Avec une coupe et la vitesse 2, le rendu
+  réencode à 30 images par seconde en 0,66 s.
+- L'estimation du GIF monté tombe juste à 10 images par seconde, où le GIF a moins de
+  144 images et s'encode en entier. À 25 images par seconde, elle dépasse le poids réel
+  de 4 à 6 % selon les essais.
+
 Questions ouvertes :
 - Qualité du GIF produit par l'encodeur de macOS, à juger sur un vrai enregistrement.
 - Écrire le GIF par morceaux pour lever le budget de 90 millions de pixels, qui
   interdit par exemple le GIF pleine largeur d'une zone de 640 × 400 au-delà de
-  28 secondes.
+  28 secondes à 12,5 images par seconde. Le montage le repousse : 60 secondes à 5 images
+  par seconde, ou une coupe, ou une vitesse plus haute.
 - Cohabitation avec Shottr tant qu'il tient ⇧⌘3 et ⇧⌘4.
 - Hors première version : capture de fenêtre, floutage, recadrage.
