@@ -335,7 +335,14 @@ Elles l'emportent sur les sections 3.1 à 3.7 quand elles les contredisent.
 
 ## 7. Mineurs notés, sans correction
 
-À remplir par les relectures.
+Relevés par la relecture indépendante du lot 4.
+
+- Un `montage.json` illisible est traité comme « sans montage ». Il est écrasé au montage
+  suivant sans copie `.bak`, alors qu'un `edits.json` illisible est mis de côté.
+- Un animé monté dont la durée est encore inconnue est lu sur l'original. Le lecteur ne
+  se recharge pas quand la durée arrive.
+- Aucun geste à la souris n'est essayé.
+- La ligne de contrôles en symboles d'une fenêtre étroite n'a pas été capturée.
 
 ## 8. Mesures et décisions prises pendant la réalisation
 
@@ -449,3 +456,14 @@ construit.
 - `--montage-demo` déroule les contrôles de l'éditeur après l'ouverture de la fenêtre
   et finit sur le montage de la démo. Avec `--snapshot`, la capture attend la fin du
   rendu puis 3 s pour les vignettes, au lieu des 12 s habituelles.
+
+### Corrections après relecture
+
+- 5 corrections : `writeMovie` ne lance pas l'encodage d'un rendu annulé pendant le
+  chargement. L'enregistrement de plusieurs captures saute un animé monté sans rendu prêt,
+  avec un bip. `montage(for:)` normalise le montage lu avec la durée de l'animé, donc une
+  coupe inversée dans le fichier ne fait plus planter la bande. Le `prune()` lancé après
+  un rendu ne supprime pas cet animé pour la taille. `⌘C` d'un animé supprimé pendant
+  l'attente du rendu fait un bip et ne copie rien. Vérifié par `--montage-demo` à 6 s :
+  33 contrôles de `MontageTimeline` (dont la coupe inversée) et 23 contrôles de la démo,
+  sans échec.

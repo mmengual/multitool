@@ -285,7 +285,8 @@ final class CaptureStore: ObservableObject {
     /// Drops unpinned captures older than the retention, then the oldest ones
     /// while the gallery is over its size limit. The newest capture is never
     /// dropped for size: it is the one the window is about to show.
-    func prune() {
+    /// `spared`: never dropped for size by this call, like the animation whose render just ended.
+    func prune(sparing spared: UUID? = nil) {
         guard !pruneSuspended else { return }
         let s = Settings.shared
         var kept = items
@@ -299,7 +300,7 @@ final class CaptureStore: ObservableObject {
             // Binary gigabytes, like `Format.bytes` shows the gallery's size.
             let limit = Int64(s.screenshotMaxGigabytes) * 1_073_741_824
             var total = kept.reduce(Int64(0)) { $0 + $1.byteSize }
-            while total > limit, let index = kept.lastIndex(where: { !$0.pinned }), index > 0 {
+            while total > limit, let index = kept.lastIndex(where: { !$0.pinned && $0.id != spared }), index > 0 {
                 total -= kept[index].byteSize
                 removed.insert(kept.remove(at: index).id)
             }
@@ -829,7 +830,9 @@ extension CaptureStore {
         return normalized.timeline(duration: duration).duration
     }
 
-    /// Empty when none or unreadable, and for an image.
+    /// Normalized with the animation's duration: a file edited by hand never gives a
+    /// reversed cut. Empty when none, unreadable or refused, without a known
+    /// duration, and for an image.
     func montage(for item: CaptureItem) -> AnimationMontage {
         guard item.kind == .animation else { return AnimationMontage() }
         let url = montageURL(item.id)
@@ -838,7 +841,10 @@ extension CaptureStore {
             Log.screenshot.error("montage.json of \(item.id.uuidString, privacy: .public) unreadable: shown without montage")
             return AnimationMontage()
         }
-        return montage
+        // The index's duration: the item handed in may predate it.
+        guard let duration = items.first(where: { $0.id == item.id })?.duration ?? item.duration,
+              let normalized = montage.normalized(duration: duration) else { return AnimationMontage() }
+        return normalized
     }
 
     /// Normalizes, writes montage.json, updates editedDuration and the thumbnail (frame at the
@@ -975,7 +981,8 @@ extension CaptureStore {
                 self.movieRenderProgress[id] = nil
             }
             if self.movieEncoders[id]?.token == token { self.movieEncoders[id] = nil }
-            self.prune()
+            // Its render made it heavier: it is not the one dropped for it.
+            self.prune(sparing: id)
         }
         movieRenders[id] = MovieRender(token: token, task: task, delay: delay)
         movieEncoders[id] = (token, task)

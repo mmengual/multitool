@@ -165,7 +165,9 @@ enum AnimationExporter {
         session.outputFileType = .mp4
         session.shouldOptimizeForNetworkUse = true
         let box = ExportSessionBox(session)
-        await withTaskCancellationHandler {
+        try await withTaskCancellationHandler {
+            // Cancelled while the movie loaded: no encoding starts.
+            try Task.checkCancellation()
             // macOS 14: no async export, its progress is read at intervals.
             let watcher = Task {
                 while !Task.isCancelled {

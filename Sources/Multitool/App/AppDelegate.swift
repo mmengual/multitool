@@ -793,6 +793,12 @@ enum MontageDemo {
         // montage.json read by an older or newer version.
         let partial = try? JSONDecoder().decode(AnimationMontage.self, from: Data(#"{"start":1}"#.utf8))
         expect("missing keys take their default", partial.map { $0.start == 1 && $0.speed == 1 && $0.cuts.isEmpty } == true)
+        // A reversed cut in the file, as `montage(for:)` reads it: normalized into 4...6.
+        let reversed = (try? JSONDecoder().decode(AnimationMontage.self,
+                                                  from: Data(#"{"cuts":[{"from":6,"to":4}]}"#.utf8)))?
+            .normalized(duration: 10)
+        expect("reversed cut in the file", reversed?.cuts.count == 1
+            && near(reversed?.cuts.first?.from, 4) && near(reversed?.cuts.first?.to, 6))
         let edited = montage(1, 9, [(4, 5)], 2)
         let roundTrip = (try? JSONEncoder().encode(edited)).flatMap { try? JSONDecoder().decode(AnimationMontage.self, from: $0) }
         expect("round trip", roundTrip == edited)

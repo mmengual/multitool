@@ -419,7 +419,10 @@ final class CaptureWindowModel: ObservableObject {
         }
         Task {
             for item in chosen { await store.flush(item) }
-            if chosen.contains(where: { $0.kind == .animation && store.readyMovieURL(for: $0) == nil }) {
+            // Deleted while its render was awaited, or without a render: nothing copied.
+            let present = Set(store.items.map(\.id))
+            if chosen.contains(where: { $0.kind == .animation
+                    && (!present.contains($0.id) || store.readyMovieURL(for: $0) == nil) }) {
                 NSSound.beep()
                 return
             }
@@ -584,9 +587,21 @@ final class CaptureWindowModel: ObservableObject {
         Task {
             for item in chosen {
                 await store.flush(item)
+                // An animation: only its movie ready now, never an outdated render.
+                let source: URL
+                if item.kind == .animation {
+                    guard let ready = store.readyMovieURL(for: item) else {
+                        Log.screenshot.error("export skipped: no rendered movie")
+                        NSSound.beep()
+                        continue
+                    }
+                    source = ready
+                } else {
+                    source = store.exportURL(for: item)
+                }
                 let destination = Self.freeURL(folder.appendingPathComponent(name ?? item.fileName))
                 do {
-                    try FileManager.default.copyItem(at: store.exportURL(for: item), to: destination)
+                    try FileManager.default.copyItem(at: source, to: destination)
                 } catch {
                     Log.screenshot.error("export failed: \(error.localizedDescription, privacy: .public)")
                     NSSound.beep()
