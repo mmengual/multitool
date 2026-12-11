@@ -153,6 +153,15 @@ final class Settings: ObservableObject {
     @Published var regionShareMaxHeight: Int = 1080 {
         didSet { defaults.set(regionShareMaxHeight, forKey: "regionShare.maxHeight") }
     }
+    /// On: the shared image holds only the windows of the checked apps, black when none
+    /// has a window. Off: the whole region, whatever the list, which stays kept.
+    @Published var regionShareAppsOnly: Bool = false {
+        didSet { defaults.set(regionShareAppsOnly, forKey: "regionShare.appsOnly") }
+    }
+    /// Bundle IDs of the checked apps.
+    @Published var regionShareApps: [String] = [] {
+        didSet { defaults.set(regionShareApps, forKey: "regionShare.apps") }
+    }
 
     static let regionShareFPSChoices = [15, 30]
     static let regionShareMaxHeightChoices = [1080, 1440, 0]
@@ -240,6 +249,25 @@ final class Settings: ObservableObject {
         if let v = defaults.object(forKey: "regionShare.maxHeight") as? Int,
            Self.regionShareMaxHeightChoices.contains(v) {
             regionShareMaxHeight = v
+        }
+        if let stored = defaults.object(forKey: "regionShare.appsOnly") {
+            if let v = stored as? Bool {
+                regionShareAppsOnly = v
+            } else {
+                Log.app.error("settings: regionShare.appsOnly rejected, not a Bool")
+            }
+        }
+        if let stored = defaults.object(forKey: "regionShare.apps") {
+            if let v = stored as? [String] {
+                var seen = Set<String>()
+                let kept = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && seen.insert($0).inserted }
+                if kept.count != v.count {
+                    Log.app.notice("settings: regionShare.apps: \(v.count - kept.count) empty or duplicate value(s) rejected")
+                }
+                regionShareApps = kept
+            } else {
+                Log.app.error("settings: regionShare.apps rejected, not a list of strings")
+            }
         }
     }
 

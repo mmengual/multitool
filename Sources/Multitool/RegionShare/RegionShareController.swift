@@ -20,6 +20,22 @@ final class RegionShareController: NSObject, ObservableObject {
     /// The scene is at a screen edge, or behind the other windows.
     @Published private(set) var sceneParked = false
 
+    /// What the filter posted on the running stream shows. nil without a share.
+    enum FilterSummary: Equatable {
+        case wholeRegion
+        /// The apps actually in the filter: checked, listed by ScreenCaptureKit, not Multitool.
+        case apps(Int)
+        /// Limited to the checked apps, none of them listed: a black image.
+        case nothing
+    }
+    @Published private(set) var filterSummary: FilterSummary?
+
+    /// The switch « Limiter aux apps cochées » and the checked apps.
+    struct AppsChoice: Equatable, Sendable {
+        var only: Bool
+        var apps: [String]
+    }
+
     /// The frames posted on the scene, on the main thread. The settings and popover
     /// previews subscribe while their view exists.
     let framePublisher = PassthroughSubject<CMSampleBuffer, Never>()
@@ -39,6 +55,41 @@ final class RegionShareController: NSObject, ObservableObject {
     private var applied = (fps: 0, maxHeight: 0)
     /// Configuration updates run one after the other, the last one wins.
     private var reconfiguration: Task<Void, Never>?
+    /// `--share-demo`: the windows left in the image, kept for the filter updates.
+    private var keeping: [CGWindowID] = []
+    /// The choice the filter follows: the settings', or the demo's when `followsSettings` is false.
+    private var choice = AppsChoice(only: false, apps: [])
+    /// `--share-demo`: stands in for the settings, observed the same way.
+    private let demoChoice = CurrentValueSubject<AppsChoice, Never>(AppsChoice(only: false, apps: []))
+    /// The filter posted on the running stream, to skip posting an identical one.
+    private var appliedFilterKey: String?
+    /// Filter updates run one after the other. One waiting gathers the requests made meanwhile.
+    private var filterUpdate: Task<Void, Never>?
+    private var filterUpdateWaiting = false
+    /// The grouping delay of the update waiting: a restriction cancels it.
+    private var filterDelay: Task<Void, Never>?
+    /// The bundle IDs in the posted filter, limited mode only: an activated app outside it
+    /// makes the filter read again.
+    private var appliedApps: Set<String> = []
+    /// A filter update was asked while the share was starting.
+    private var filterStale = false
+    /// That request restricted the image: posted as soon as the stream runs.
+    private var filterStaleRestricts = false
+    /// Checked apps launched during the share, and when: ScreenCaptureKit lists an app
+    /// once it has a window, so the filter is read again until it shows up.
+    private var launching: [pid_t: Date] = [:]
+    private var appsObserver: AnyCancellable?
+    private var demoChoiceObserver: AnyCancellable?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    /// `--share-demo`: what the last filter kept, for the log, and the update passes
+    /// ended (posted, identical or failed) and the filters posted.
+    private(set) var demoFilter = ""
+    private(set) var demoFilterPasses = 0
+    private(set) var demoFiltersPosted = 0
+    /// `--share-demo`: when the last restriction was asked, and how long until its filter
+    /// was posted, in seconds.
+    private var demoRestrictionAsked: Date?
+    private(set) var demoRestrictionDelay: Double?
 
     override init() {
         super.init()
@@ -48,6 +99,7 @@ final class RegionShareController: NSObject, ObservableObject {
                 if let rect, let screen = self.screen {
                     self.followsSettings = true
                     let settings = Settings.shared
+                    self.choice = AppsChoice(only: settings.regionShareAppsOnly, apps: settings.regionShareApps)
                     await self.startStreaming(region: rect, screen: screen, fps: settings.regionShareFPS,
                                               maxHeight: settings.regionShareMaxHeight)
                 } else {
@@ -67,6 +119,29 @@ final class RegionShareController: NSObject, ObservableObject {
             .sink { [weak self] fps, maxHeight in
                 MainActor.assumeIsolated { self?.scheduleReconfiguration(fps: fps, maxHeight: maxHeight) }
             }
+        appsObserver = settings.$regionShareAppsOnly.combineLatest(settings.$regionShareApps)
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] only, apps in
+                MainActor.assumeIsolated { self?.choiceChanged(AppsChoice(only: only, apps: apps), fromSettings: true) }
+            }
+        demoChoiceObserver = demoChoice
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] choice in
+                MainActor.assumeIsolated { self?.choiceChanged(choice, fromSettings: false) }
+            }
+        let center = NSWorkspace.shared.notificationCenter
+        let events: [(Notification.Name, AppEvent)] = [(NSWorkspace.didLaunchApplicationNotification, .launched),
+                                                       (NSWorkspace.didTerminateApplicationNotification, .terminated),
+                                                       (NSWorkspace.didActivateApplicationNotification, .activated)]
+        for (name, event) in events {
+            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let bundleID = app?.bundleIdentifier, let pid = app?.processIdentifier else { return }
+                MainActor.assumeIsolated { self?.applicationChanged(bundleID: bundleID, pid: pid, event: event) }
+            })
+        }
     }
 
     var isActive: Bool {
@@ -102,6 +177,10 @@ final class RegionShareController: NSObject, ObservableObject {
             selector.hide()
         }
         session += 1
+        launching = [:]
+        appliedFilterKey = nil
+        appliedApps = []
+        filterSummary = nil
         let stream = self.stream
         self.stream = nil
         relay = nil
@@ -130,11 +209,26 @@ final class RegionShareController: NSObject, ObservableObject {
     // MARK: - Development
 
     /// `--share-demo`: the region without the selector, `keeping` left in the image.
-    /// `fps` and `maxHeight` stand in for the settings, which stay untouched.
-    func startDemo(region: CGRect, screen: NSScreen, fps: Int, maxHeight: Int, keeping: [CGWindowID]) async {
+    /// `fps`, `maxHeight` and `choice` stand in for the settings, which stay untouched.
+    func startDemo(region: CGRect, screen: NSScreen, fps: Int, maxHeight: Int, keeping: [CGWindowID],
+                   choice: AppsChoice = AppsChoice(only: false, apps: [])) async {
         guard state == .idle else { return }
         followsSettings = false
+        demoChoice.value = choice
+        self.choice = choice
         await startStreaming(region: region, screen: screen, fps: fps, maxHeight: maxHeight, keeping: keeping)
+    }
+
+    /// `--share-demo`: a change of the switch or of the checked apps, without writing the
+    /// settings. Goes through the same observer, grouping and update as the settings.
+    func demoChoose(_ choice: AppsChoice) {
+        demoChoice.send(choice)
+    }
+
+    /// `--share-demo`: the pattern leaves the image, through the same update.
+    func demoDropPattern() {
+        keeping = []
+        scheduleFilterUpdate()
     }
 
     /// `--share-demo`: frames received from the stream and posted on the scene.
@@ -166,15 +260,21 @@ final class RegionShareController: NSObject, ObservableObject {
         state = .starting
         currentRegion = region
         self.screen = screen
+        self.keeping = keeping
+        filterStale = false
+        filterStaleRestricts = false
+        appliedApps = []
+        launching = [:]
+        appliedFilterKey = nil
+        filterSummary = nil
+        let choice = self.choice
 
         do {
             guard let geometry = Self.geometry(region: region, screen: screen,
                                                maxHeight: maxHeight) else {
                 throw Self.failure("La zone est hors de l'écran")
             }
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-            else { throw Self.failure("Écran introuvable") }
-            let displayID = CGDirectDisplayID(number.uint32Value)
+            guard let displayID = Self.displayID(of: screen) else { throw Self.failure("Écran introuvable") }
 
             // Before the content is read: the window-by-window fallback of the filter must
             // know the scene. Before the capture starts too: a still region sends a single
@@ -185,7 +285,8 @@ final class RegionShareController: NSObject, ObservableObject {
             var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             guard session == self.session else { return }
             let pid = getpid()
-            if !content.applications.contains(where: { $0.processID == pid }),
+            // The demo with checked apps includes Multitool for its pattern, the scene excepted.
+            if !content.applications.contains(where: { $0.processID == pid }) || !keeping.isEmpty,
                let scene = scene.window?.windowNumber,
                !content.windows.contains(where: { $0.windowID == CGWindowID(scene) }) {
                 // ScreenCaptureKit lists a new window after a pass of the window server.
@@ -202,7 +303,8 @@ final class RegionShareController: NSObject, ObservableObject {
                 guard let self, self.session == session else { return }
                 self.post(buffer)
             }
-            let stream = SCStream(filter: Self.filter(content: content, display: display, keeping: keeping),
+            let filter = Self.filter(content: content, display: display, keeping: keeping, choice: choice)
+            let stream = SCStream(filter: filter.filter,
                                   configuration: Self.configuration(geometry, fps: fps),
                                   delegate: self)
             try stream.addStreamOutput(relay, type: .screen, sampleHandlerQueue: relay.queue)
@@ -214,12 +316,20 @@ final class RegionShareController: NSObject, ObservableObject {
                 return
             }
             applied = (fps, maxHeight)
+            appliedFilterKey = filter.key
+            appliedApps = filter.apps
+            filterSummary = filter.summary
+            demoFilter = filter.log
             state = .sharing
-            Log.app.info("share started: display \(displayID), \(geometry.width)×\(geometry.height) px, \(fps) images/s")
+            Log.app.info("share started: display \(displayID), \(geometry.width)×\(geometry.height) px, \(fps) images/s, \(filter.log, privacy: .public)")
             // A setting changed while the share was starting: `reconfigure` skipped it.
             let settings = Settings.shared
             if followsSettings, (settings.regionShareFPS, settings.regionShareMaxHeight) != (fps, maxHeight) {
                 scheduleReconfiguration(fps: settings.regionShareFPS, maxHeight: settings.regionShareMaxHeight)
+            }
+            // The checked apps changed, or one was launched or quit, while the share was starting.
+            if filterStale || self.choice != choice {
+                scheduleFilterUpdate(immediate: filterStaleRestricts || Self.restricts(from: choice, to: self.choice))
             }
         } catch {
             guard session == self.session else { return }
@@ -261,6 +371,142 @@ final class RegionShareController: NSObject, ObservableObject {
         applied = (fps, maxHeight)
         scene.resize(imagePixels: geometry.pixelSize, parked: sceneParked)
         Log.app.info("share reconfigured: \(geometry.width)×\(geometry.height) px, \(fps) images/s")
+    }
+
+    // MARK: - Checked apps
+
+    /// The switch or the checked apps changed, in the settings or in the demo.
+    private func choiceChanged(_ new: AppsChoice, fromSettings: Bool) {
+        guard fromSettings == followsSettings, new != choice else { return }
+        let restricts = Self.restricts(from: choice, to: new)
+        choice = new
+        if demoRestrictionAsked == nil, restricts { demoRestrictionAsked = Date() }
+        scheduleFilterUpdate(immediate: restricts)
+    }
+
+    /// The switch turned on, or an app unchecked with the switch on: the image loses content.
+    private static func restricts(from old: AppsChoice, to new: AppsChoice) -> Bool {
+        new.only && (!old.only || !Set(old.apps).isSubset(of: new.apps))
+    }
+
+    enum AppEvent: Sendable { case launched, terminated, activated }
+
+    /// A checked app launched or quit during a share limited to the checked apps enters
+    /// or leaves the image. An activated checked app missing from the posted filter (no
+    /// window until now, or launched before the switch was turned on) is looked for again.
+    private func applicationChanged(bundleID: String, pid: pid_t, event: AppEvent) {
+        guard isActive, choice.only, choice.apps.contains(bundleID) else { return }
+        switch event {
+        case .launched:
+            launching[pid] = Date()
+        case .terminated:
+            launching[pid] = nil
+        case .activated:
+            guard state == .sharing, !appliedApps.contains(bundleID) else { return }
+        }
+        scheduleFilterUpdate()
+    }
+
+    /// The checked apps changed, or an app was launched, quit or activated: the filter is
+    /// read again. Requests close together end in a single update, after the one running.
+    /// `immediate`, for a restriction: no grouping delay, the waiting update included.
+    private func scheduleFilterUpdate(immediate: Bool = false) {
+        switch state {
+        case .starting:
+            filterStale = true
+            if immediate { filterStaleRestricts = true }
+            return
+        case .sharing:
+            break
+        default:
+            return
+        }
+        guard !filterUpdateWaiting else {
+            if immediate { filterDelay?.cancel() }
+            return
+        }
+        filterUpdateWaiting = true
+        let previous = filterUpdate
+        // A launch, or several switches flipped in a row, come as a burst.
+        let delay: Task<Void, Never>? = immediate ? nil : Task { try? await Task.sleep(nanoseconds: 300_000_000) }
+        filterDelay = delay
+        filterUpdate = Task {
+            await previous?.value
+            await delay?.value
+            filterUpdateWaiting = false
+            filterDelay = nil
+            await updateFilter()
+        }
+    }
+
+    /// The running stream takes the filter of the current choice, without stopping.
+    /// A filter identical to the one posted is not posted again. On failure, a share of
+    /// the whole region keeps its previous filter, a share limited to the checked apps
+    /// stops: the previous filter may show an app just unchecked.
+    private func updateFilter() async {
+        guard state == .sharing, let stream else { return }
+        defer { demoFilterPasses += 1 }
+        let session = self.session
+        let choice = self.choice
+        guard let screen, let displayID = Self.displayID(of: screen) else {
+            await filterFailed("écran introuvable", choice: choice, session: session)
+            return
+        }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard session == self.session, stream === self.stream else {
+                Log.app.info("share: filter update dropped, the share stopped or restarted meanwhile")
+                return
+            }
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                await filterFailed("écran introuvable", choice: choice, session: session)
+                return
+            }
+            let listed = Set(content.applications.map(\.processID))
+            launching = launching.filter { !listed.contains($0.key) && Date().timeIntervalSince($0.value) < 15 }
+            let filter = Self.filter(content: content, display: display, keeping: keeping, choice: choice)
+            if filter.key != appliedFilterKey {
+                try await stream.updateContentFilter(filter.filter)
+                guard session == self.session else {
+                    Log.app.info("share: filter posted on a share stopped meanwhile")
+                    return
+                }
+                appliedFilterKey = filter.key
+                appliedApps = filter.apps
+                filterSummary = filter.summary
+                demoFilter = filter.log
+                demoFiltersPosted += 1
+                if let asked = demoRestrictionAsked, choice.only {
+                    demoRestrictionDelay = Date().timeIntervalSince(asked)
+                    demoRestrictionAsked = nil
+                }
+                Log.app.info("share filter updated: \(filter.log, privacy: .public)")
+            }
+        } catch {
+            await filterFailed(error.localizedDescription, choice: choice, session: session)
+            return
+        }
+        // A launched app not listed yet: read again in a second, for 15 seconds at most.
+        // Outside the chain of updates: a switch flipped meanwhile doesn't wait for it.
+        if session == self.session, !launching.isEmpty {
+            Task {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if session == self.session { scheduleFilterUpdate() }
+            }
+        }
+    }
+
+    /// Limited to the checked apps, the share stops rather than keep a filter that may
+    /// show more than chosen. The whole region keeps its previous filter.
+    private func filterFailed(_ reason: String, choice: AppsChoice, session: Int) async {
+        Log.app.error("share: filter update failed: \(reason, privacy: .public)")
+        guard choice.only, session == self.session else { return }
+        // `stop` bumps the session by 1 before its first wait: any other value means a
+        // share started meanwhile, whose state must stay.
+        let stopped = session + 1
+        await stop()
+        guard state == .idle, self.session == stopped else { return }
+        state = .error("Partage arrêté : l'image n'a pas pu être limitée aux apps cochées (\(reason))")
     }
 
     // MARK: - Geometry and configuration
@@ -320,19 +566,73 @@ final class RegionShareController: NSObject, ObservableObject {
         return config
     }
 
-    /// The whole app left out, like the recorder: the scene and the windows opened
-    /// later (popover, settings) stay out of the image. `keeping`: the demo's pattern.
-    private static func filter(content: SCShareableContent, display: SCDisplay,
-                               keeping: [CGWindowID]) -> SCContentFilter {
+    struct BuiltFilter {
+        let filter: SCContentFilter
+        let summary: FilterSummary
+        /// Equal for 2 filters that keep the same apps and windows.
+        let key: String
+        let log: String
+        /// Bundle IDs of the checked apps in the filter, limited mode only.
+        var apps: Set<String> = []
+    }
+
+    /// Switch off: the whole screen, as in 0.12.0, whatever the list. Switch on: only the
+    /// windows of the checked apps ScreenCaptureKit lists, the rest of the region black,
+    /// and nothing at all when none is listed, never the whole screen. Either way Multitool
+    /// stays out, matched by process and by bundle ID, even when checked: the scene and
+    /// the windows opened later (popover, settings) stay out of the image.
+    /// `keeping`: the demo's pattern.
+    private static func filter(content: SCShareableContent, display: SCDisplay, keeping: [CGWindowID],
+                               choice: AppsChoice) -> BuiltFilter {
         let pid = getpid()
+        let ownBundleID = Bundle.main.bundleIdentifier
+        func isOurs(_ app: SCRunningApplication?) -> Bool {
+            guard let app else { return false }
+            return app.processID == pid || (ownBundleID != nil && app.bundleIdentifier == ownBundleID)
+        }
+        let ourApps = content.applications.filter { isOurs($0) }
         let kept = content.windows.filter { keeping.contains($0.windowID) }
-        if let app = content.applications.first(where: { $0.processID == pid }) {
-            return SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: kept)
+        let ourWindows = content.windows.filter { isOurs($0.owningApplication) && !keeping.contains($0.windowID) }
+        func ids<T: BinaryInteger>(_ values: [T]) -> String { values.sorted().map { "\($0)" }.joined(separator: ",") }
+
+        guard choice.only else {
+            let log = choice.apps.isEmpty ? "whole region" : "whole region, switch off, \(choice.apps.count) apps checked"
+            if !ourApps.isEmpty {
+                return BuiltFilter(filter: SCContentFilter(display: display, excludingApplications: ourApps, exceptingWindows: kept),
+                                   summary: .wholeRegion,
+                                   key: "all|\(ids(ourApps.map(\.processID)))|\(ids(kept.map(\.windowID)))", log: log)
+            }
+            return BuiltFilter(filter: SCContentFilter(display: display, excludingWindows: ourWindows),
+                               summary: .wholeRegion, key: "all-windows|\(ids(ourWindows.map(\.windowID)))", log: log)
         }
-        let ours = content.windows.filter {
-            $0.owningApplication?.processID == pid && !keeping.contains($0.windowID)
+
+        // An app quitting can still be listed: it no longer counts as running.
+        let running = Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.map(\.processIdentifier))
+        let shared = content.applications.filter {
+            !isOurs($0) && running.contains($0.processID) && choice.apps.contains($0.bundleIdentifier)
         }
-        return SCContentFilter(display: display, excludingWindows: ours)
+        // An app runs as several processes at times: counted once.
+        let sharedApps = Set(shared.map(\.bundleIdentifier))
+        let summary: FilterSummary = sharedApps.isEmpty ? .nothing : .apps(sharedApps.count)
+        var log = sharedApps.isEmpty
+            ? "limited, none of the \(choice.apps.count) checked apps listed: black"
+            : "limited to \(sharedApps.count) app(s) of \(choice.apps.count) checked: "
+                + sharedApps.sorted().joined(separator: ", ")
+        let key = "only|\(ids(shared.map(\.processID)))"
+        // The demo's pattern is a Multitool window: Multitool comes in, its other windows excepted.
+        if !kept.isEmpty, let ours = ourApps.first(where: { $0.processID == pid }) {
+            log += ", pattern kept"
+            return BuiltFilter(filter: SCContentFilter(display: display, including: shared + [ours], exceptingWindows: ourWindows),
+                               summary: summary, key: key + "|\(ids(ourWindows.map(\.windowID)))", log: log,
+                               apps: sharedApps)
+        }
+        return BuiltFilter(filter: SCContentFilter(display: display, including: shared, exceptingWindows: []),
+                           summary: summary, key: key, log: log, apps: sharedApps)
+    }
+
+    private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+            .map { CGDirectDisplayID($0.uint32Value) }
     }
 
     private static func failure(_ message: String) -> NSError {
@@ -352,6 +652,10 @@ extension RegionShareController: SCStreamDelegate {
                 return
             }
             self.session += 1
+            self.launching = [:]
+            self.appliedFilterKey = nil
+            self.appliedApps = []
+            self.filterSummary = nil
             self.scene.close()
             self.stream = nil
             self.relay = nil

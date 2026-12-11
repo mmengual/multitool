@@ -60,6 +60,15 @@ struct PopoverView: View {
                     }
                     RegionShareButton(compact: true)
                 }
+                HStack(spacing: Orbe.Densite.ecart) {
+                    // Under the row's text, past its icon.
+                    Color.clear.frame(width: 20, height: 1)
+                    Text(shareAppsSummary).orbe(.texteS, Orbe.texte2)
+                    Spacer(minLength: Orbe.Space.s3)
+                    Button("Choisir les apps") { openSettings(.regionShare) }
+                        .buttonStyle(OrbeButtonStyle(variante: .discret, compact: true))
+                }
+                .padding(.bottom, Orbe.Space.s3)
                 if case .sharing = share.state {
                     SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher())
                         .frame(height: 140)
@@ -147,6 +156,14 @@ struct PopoverView: View {
     private var chatterStatus: String {
         guard settings.enabled else { return "Désactivé" }
         return "Seuil \(settings.thresholdMs) ms · \(compte(chatter.totalDropped, "blocage"))"
+    }
+
+    /// During a share, what the posted filter shows. Otherwise, the choice in the settings.
+    private var shareAppsSummary: String {
+        if case .sharing = share.state, let summary = share.filterSummary {
+            return "Dans l'image : " + RegionShareStatus.text(summary)
+        }
+        return RegionShareStatus.choiceText(settings)
     }
 
     private var windowMoverStatus: String {

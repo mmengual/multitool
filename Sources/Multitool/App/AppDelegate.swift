@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 import Combine
+import CoreImage
+import CoreMedia
+import ScreenCaptureKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -108,6 +111,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the image size to the log, then parks the scene, reconfigures the stream, checks
         // both, and stops the share. `--share-fps` and `--share-max-height` stand in for the
         // settings during the run, without writing them.
+        // With `--share-apps <bundle id,...> [--share-region x,y,w,h] [--share-images <folder>]`:
+        // shares the region (top left points of the screen, the demo's region by default)
+        // limited to these apps, writes the image received to <folder>/apps.png, opens a
+        // still pattern and writes <folder>/nouvelle-fenetre.png. Then, during the share and
+        // through the same path as the pane: the switch off (tout.png), on again
+        // (retour.png), on without any app (noir.png), and without the pattern
+        // (noir-sans-mire.png). Stops. No rest measure. The updates, the filters posted and
+        // the images received around each change are written to the log.
         if args.contains("--share-demo") {
             let seconds = args.firstIndex(of: "--share-seconds")
                 .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 10
@@ -118,9 +129,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? settings.regionShareFPS
             let maxHeight = args.firstIndex(of: "--share-max-height")
                 .flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? settings.regionShareMaxHeight
+            let apps = args.firstIndex(of: "--share-apps")
+                .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                .map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } }
+            let region = args.firstIndex(of: "--share-region")
+                .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                .flatMap { text -> CGRect? in
+                    let v = text.split(separator: ",").compactMap { Double($0) }
+                    return v.count == 4 ? CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) : nil
+                } ?? RecordDemo.region
+            let images = args.firstIndex(of: "--share-images")
+                .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                .map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             Task {
-                await ShareDemo.run(seconds: max(1, seconds), screenIndex: screen, fps: max(1, fps),
-                                    maxHeight: max(0, maxHeight))
+                if let apps {
+                    await ShareDemo.runApps(apps, region: region, screenIndex: screen, fps: max(1, fps),
+                                            maxHeight: max(0, maxHeight), folder: images)
+                } else {
+                    await ShareDemo.run(seconds: max(1, seconds), screenIndex: screen, fps: max(1, fps),
+                                        maxHeight: max(0, maxHeight))
+                }
             }
         }
         // `--montage-demo <folder> [--record-seconds n]` checks the montage timeline on
@@ -599,6 +628,152 @@ enum ShareDemo {
         logScene("shown again", share)
         await share.stop()
         pattern.close()
+    }
+
+    /// `--share-apps`: the region limited to `apps`, then the whole region, limited again,
+    /// limited without any app, without stopping the stream. The image received at each
+    /// step is written to `folder` as a PNG.
+    static func runApps(_ apps: [String], region: CGRect, screenIndex: Int, fps: Int, maxHeight: Int,
+                        folder: URL) async {
+        guard CGPreflightScreenCaptureAccess() else {
+            Log.app.error("share demo: Screen Recording permission missing")
+            return
+        }
+        guard NSScreen.screens.indices.contains(screenIndex) else {
+            Log.app.error("share demo: no screen \(screenIndex)")
+            return
+        }
+        let screen = NSScreen.screens[screenIndex]
+        await logShareableApps()
+        let pattern = RecordDemo.PatternWindow(region: RecordDemo.region, screen: screen, moving: true)
+        pattern.orderFrontRegardless()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let share = RegionShareController.shared
+        let latest = LatestFrame()
+        let subscription = share.framePublisher.sink { buffer in
+            MainActor.assumeIsolated { latest.buffer = buffer }
+        }
+        defer {
+            subscription.cancel()
+            pattern.close()
+        }
+        let keeping = pattern.windowNumber > 0 ? [CGWindowID(pattern.windowNumber)] : []
+        await share.startDemo(region: region, screen: screen, fps: fps, maxHeight: maxHeight,
+                              keeping: keeping, choice: .init(only: true, apps: apps))
+        guard case .sharing = share.state else {
+            Log.app.error("share demo: share not started: \(String(describing: share.state), privacy: .public)")
+            return
+        }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        write(latest.buffer, to: folder.appendingPathComponent("apps.png"), step: "apps")
+        Log.app.notice("""
+            share demo: apps: filter \(share.demoFilter, privacy: .public), \
+            \(share.demoCounts.received) images received since the start
+            """)
+
+        // A window of an included app opened after the filter: Multitool is included for
+        // the pattern, so a 2nd pattern, still, at the left of the region, tells whether
+        // the filter follows the windows an app opens later.
+        let late = RecordDemo.PatternWindow(region: CGRect(x: region.minX + 20, y: region.maxY - 220, width: 240, height: 160),
+                                            screen: screen, moving: false)
+        late.orderFrontRegardless()
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        write(latest.buffer, to: folder.appendingPathComponent("nouvelle-fenetre.png"), step: "window opened later")
+        late.close()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+
+        // Each change goes through the controller's observer, its grouping and its update,
+        // as a switch flipped in the pane, without writing the settings.
+        func step(_ name: String, file: String, _ change: () -> Void) async {
+            let passes = share.demoFilterPasses
+            let posted = share.demoFiltersPosted
+            let before = share.demoCounts.received
+            let delayBefore = share.demoRestrictionDelay
+            let asked = Date()
+            change()
+            let deadline = Date().addingTimeInterval(3)
+            while share.demoFilterPasses == passes, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let afterUpdate = share.demoCounts.received
+            let passed = Date().timeIntervalSince(asked) * 1000
+            // From the request to the filter posted, for a restriction.
+            let restriction = share.demoRestrictionDelay.flatMap { $0 != delayBefore ? $0 * 1000 : nil }
+            let timing = restriction.map { String(format: "restriction posted %.0f ms after the request", $0) }
+                ?? String(format: "update ended %.0f ms after the request (grouped)", passed)
+            // Only the frames of the new filter.
+            latest.buffer = nil
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            write(latest.buffer, to: folder.appendingPathComponent(file), step: name)
+            Log.app.notice("""
+                share demo: \(name, privacy: .public): filter \(share.demoFilter, privacy: .public), \
+                \(share.demoFilterPasses - passes) update(s), \(share.demoFiltersPosted - posted) filter(s) posted, \
+                \(timing, privacy: .public), \
+                state \(String(describing: share.state), privacy: .public), \
+                \(afterUpdate - before) images received during the update, \
+                \(share.demoCounts.received - afterUpdate) in the 1.5 s after
+                """)
+        }
+
+        // 2 widening changes in a row: grouped in 1 update, the last choice wins.
+        await step("whole region", file: "tout.png") {
+            share.demoChoose(.init(only: false, apps: Array(apps.prefix(1))))
+            share.demoChoose(.init(only: false, apps: apps))
+        }
+        await step("limited again", file: "retour.png") {
+            share.demoChoose(.init(only: true, apps: apps))
+        }
+        await step("limited, no app", file: "noir.png") {
+            share.demoChoose(.init(only: true, apps: []))
+        }
+        // Without the pattern: the filter of a real share with no app to show.
+        await step("limited, no app, no pattern", file: "noir-sans-mire.png") {
+            share.demoDropPattern()
+        }
+        await share.stop()
+    }
+
+    @MainActor
+    private final class LatestFrame {
+        var buffer: CMSampleBuffer?
+    }
+
+    private static func write(_ buffer: CMSampleBuffer?, to url: URL, step: String) {
+        guard let pixels = buffer.flatMap(CMSampleBufferGetImageBuffer) else {
+            Log.app.error("share demo: \(step, privacy: .public): no image received")
+            return
+        }
+        // Where the filter keeps no window the frame is transparent: the scene shows it over
+        // its black layer, so does the PNG.
+        let frame = CIImage(cvPixelBuffer: pixels)
+        let rep = NSBitmapImageRep(ciImage: frame.composited(over: CIImage(color: .black).cropped(to: frame.extent)))
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            try png.write(to: url)
+            Log.app.notice("share demo: \(step, privacy: .public): \(rep.pixelsWide)×\(rep.pixelsHigh) px written to \(url.path, privacy: .public)")
+        } catch {
+            Log.app.error("share demo: \(step, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Whether ScreenCaptureKit lists apps without a window: a checked app just launched
+    /// has none yet.
+    private static func logShareableApps() async {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        else { return }
+        let withWindows = Set(content.windows.compactMap { $0.owningApplication?.processID })
+        let without = content.applications.filter { !withWindows.contains($0.processID) }
+        // Chrome's web apps (Meet as an app): listed on their own, or as Chrome.
+        let webApps = content.applications.filter { $0.bundleIdentifier.hasPrefix("com.google.Chrome.app.") }.map { app in
+            "\(app.applicationName) \(app.bundleIdentifier): "
+                + "\(content.windows.filter { $0.owningApplication?.processID == app.processID }.count) window(s)"
+        }
+        Log.app.notice("""
+            share demo: shareable content: \(content.applications.count) apps, \(without.count) without a window \
+            (e.g. \(without.prefix(5).map(\.bundleIdentifier).joined(separator: ", "), privacy: .public)), \
+            Chrome web apps: \(webApps.isEmpty ? "none" : webApps.joined(separator: "; "), privacy: .public)
+            """)
     }
 
     /// The scene as the window server lists it: what the visio app's picker sees.

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct WindowMoverPane: View {
@@ -61,6 +62,15 @@ struct RegionSharePane: View {
     @ObservedObject private var share = RegionShareController.shared
     @ObservedObject private var settings = Settings.shared
     @State private var screenRecording = Permissions.screenRecording
+    /// Read at the opening and at each app launched or quit, not continuously.
+    @State private var apps: [RegionShareApp] = []
+
+    private static let appsNote = "Interrupteur allumé : seules les fenêtres des apps cochées apparaissent, à leur place, le reste de la zone en noir. Une app non cochée passée devant n'apparaît pas. Sans app cochée qui ait une fenêtre, l'image est noire. Éteint : toute la zone est partagée, la liste reste retenue. Multitool n'apparaît jamais. Une web app installée depuis Chrome (Meet, par exemple) a sa propre ligne, distincte de Chrome. Un changement s'applique au partage en cours."
+
+    private var isSharing: Bool {
+        if case .sharing = share.state { return true }
+        return false
+    }
 
     var body: some View {
         PaneForm {
@@ -81,6 +91,37 @@ struct RegionSharePane: View {
                         .clipShape(RoundedRectangle(cornerRadius: Orbe.Rayon.m))
                         .padding(Orbe.Space.s4)
                 }
+            }
+
+            OrbeSection(title: "Apps partagées", note: Self.appsNote) {
+                OrbeRow(title: "Limiter aux apps cochées",
+                        detail: settings.regionShareAppsOnly ? "Seules les apps cochées apparaissent" : "Toute la zone est partagée") {
+                    OrbeSwitch(isOn: $settings.regionShareAppsOnly)
+                }
+                if isSharing, let summary = share.filterSummary {
+                    OrbeFilet()
+                    OrbeRow(title: "Dans l'image") {
+                        OrbeBadge(ton: summary == .nothing ? .alerte : .info, text: RegionShareStatus.text(summary))
+                    }
+                }
+                let rows = RegionShareApps.rows(apps, checked: settings.regionShareApps)
+                Group {
+                    if rows.isEmpty {
+                        OrbeFilet()
+                        OrbeRow(title: "Aucune app avec une fenêtre")
+                    }
+                    ForEach(rows) { app in
+                        OrbeFilet()
+                        RegionShareAppRow(app: app, isOn: Binding(
+                            get: { settings.regionShareApps.contains(app.bundleID) },
+                            set: { on in
+                                settings.regionShareApps.removeAll { $0 == app.bundleID }
+                                if on { settings.regionShareApps.append(app.bundleID) }
+                            }))
+                    }
+                }
+                .disabled(!settings.regionShareAppsOnly)
+                .opacity(settings.regionShareAppsOnly ? 1 : 0.55)
             }
 
             OrbeSection(title: "Image",
@@ -108,6 +149,94 @@ struct RegionSharePane: View {
             }
         }
         .refreshEverySecond { screenRecording = Permissions.screenRecording }
+        .onAppear { apps = RegionShareApps.withWindows() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
+            apps = RegionShareApps.withWindows()
+            // A launched app opens its first window a moment later.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { apps = RegionShareApps.withWindows() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            apps = RegionShareApps.withWindows()
+        }
+    }
+}
+
+/// An app the share can be reduced to.
+struct RegionShareApp: Identifiable, Equatable {
+    let bundleID: String
+    let name: String
+    let running: Bool
+    var id: String { bundleID }
+}
+
+enum RegionShareApps {
+    /// Running apps with a window of the normal level, Multitool excepted. An app of the
+    /// Dock counts with a minimized window or one on another Space. A menu bar app only
+    /// with a window on screen: agents keep hidden windows (seen with VPN clients).
+    @MainActor
+    static func withWindows() -> [RegionShareApp] {
+        let infos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+            as? [[CFString: Any]] ?? []
+        var windowed = Set<pid_t>()
+        var onScreen = Set<pid_t>()
+        for info in infos where info[kCGWindowLayer] as? Int == 0 {
+            guard let pid = (info[kCGWindowOwnerPID] as? NSNumber)?.int32Value,
+                  (info[kCGWindowAlpha] as? Double ?? 1) > 0,
+                  let bounds = (info[kCGWindowBounds] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  // Helper windows of a few points are not what a user shares.
+                  bounds.width >= 40, bounds.height >= 40
+            else { continue }
+            windowed.insert(pid)
+            if info[kCGWindowIsOnscreen] as? Bool == true { onScreen.insert(pid) }
+        }
+        let ours = Bundle.main.bundleIdentifier
+        var seen = Set<String>()
+        return windowed.compactMap { pid -> RegionShareApp? in
+            guard let app = NSRunningApplication(processIdentifier: pid),
+                  app.activationPolicy == .regular || (app.activationPolicy == .accessory && onScreen.contains(pid)),
+                  let bundleID = app.bundleIdentifier, bundleID != ours, seen.insert(bundleID).inserted
+            else { return nil }
+            return RegionShareApp(bundleID: bundleID, name: app.localizedName ?? bundleID, running: true)
+        }
+    }
+
+    /// The apps with a window, and the checked apps not running, by name.
+    @MainActor
+    static func rows(_ apps: [RegionShareApp], checked: [String]) -> [RegionShareApp] {
+        var result = apps
+        for bundleID in checked where !result.contains(where: { $0.bundleID == bundleID }) {
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+            let name = running?.localizedName
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.deletingPathExtension().lastPathComponent
+                ?? bundleID
+            result.append(RegionShareApp(bundleID: bundleID, name: name, running: running != nil))
+        }
+        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+}
+
+/// One app: its icon, its name, and its switch. Grayed when it is not running.
+private struct RegionShareAppRow: View {
+    let app: RegionShareApp
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: Orbe.Densite.ecart) {
+            MenuBarAppIcon(bundleID: app.bundleID)
+                .frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: Orbe.Space.s1) {
+                Text(app.name).orbe(.texte)
+                if !app.running {
+                    Text("App non lancée").orbe(.texteS, Orbe.texte2)
+                }
+            }
+            .opacity(app.running ? 1 : 0.55)
+            Spacer(minLength: Orbe.Space.s3)
+            OrbeSwitch(isOn: $isOn)
+        }
+        .frame(minHeight: Orbe.Densite.ligne)
+        .padding(.horizontal, Orbe.Densite.padPanneau)
+        .padding(.vertical, Orbe.Space.s3)
     }
 }
 
@@ -162,6 +291,22 @@ enum RegionShareStatus {
             return "En cours"
         case .error(let message): return message
         }
+    }
+
+    /// What the filter posted on the running stream shows.
+    static func text(_ summary: RegionShareController.FilterSummary) -> String {
+        switch summary {
+        case .wholeRegion: return "Toute la zone"
+        case .apps(let n): return compte(n, "app")
+        case .nothing: return "Aucune app à montrer : image noire"
+        }
+    }
+
+    /// The choice in the settings, outside a share.
+    static func choiceText(_ settings: Settings) -> String {
+        guard settings.regionShareAppsOnly else { return "Toute la zone" }
+        let n = settings.regionShareApps.count
+        return n == 0 ? "Limité, aucune app cochée : image noire" : "Limité à " + compte(n, "app cochée", "apps cochées")
     }
 
     @MainActor

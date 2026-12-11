@@ -326,7 +326,11 @@ Découpage en 2 lots :
    sélecteur de macOS. Elle se gare au bord de l'écran ou revient devant. La zone se trace
    sur l'écran sous le pointeur, et c'est cet écran qui est capturé. Cadence 15 ou
    30 images par seconde, hauteur limitée à 1080 px, 1440 px ou celle de l'écran.
-2. Choix des apps partagées : à cadrer.
+2. Choix des apps partagées : écrit, à essayer à l'écran. L'interrupteur « Limiter aux
+   apps cochées » réduit la zone aux fenêtres des apps cochées, à leur place, le reste en
+   noir, et l'image entière en noir si aucune n'a de fenêtre. Éteint, toute la zone est
+   partagée, comme au lot 1. Cocher, décocher, lancer ou quitter une app cochée change
+   l'image sans couper le partage.
 
 Décisions du lot 1 (11 décembre 2026) :
 - Abandon de la fenêtre invisible : le sélecteur de macOS 27 ne permet pas de la choisir.
@@ -337,4 +341,22 @@ Décisions du lot 1 (11 décembre 2026) :
 - Toute l'app est exclue de la capture, comme pour l'enregistrement : la scène, le popover
   et les réglages ouverts pendant le partage restent hors de l'image.
 
+Décisions du lot 2 (11 décembre 2026) :
+- Le filtre garde les fenêtres des apps cochées (`SCContentFilter(display:including:exceptingWindows:)`)
+  et le pose par `updateContentFilter`, sans arrêter le flux. Vérifié sur macOS 27.2 : là
+  où aucune app cochée n'a de fenêtre, l'image est noire, sans fond d'écran, barre des
+  menus ni Dock. Une app non cochée passée devant n'apparaît pas, et une fenêtre ouverte
+  après la pose du filtre par une app cochée entre dans l'image.
+- Une app se retient par son `bundleIdentifier`. Multitool reste hors de l'image même coché,
+  reconnu par son processus et par son `bundleIdentifier`.
+- Après relecture : la liste vide ne veut plus dire « toute la zone ». Un interrupteur
+  distinct choisit le mode, et le mode limité ne retombe jamais sur toute la zone : sans
+  app cochée listée, l'image est noire (`including: []`, vérifié à l'image). Quitter la
+  seule app cochée ou échanger 2 apps ne montre donc plus le bureau.
+- Échec fermé : en mode limité, une mise à jour du filtre qui échoue arrête le partage avec
+  un message, au lieu de garder un filtre qui peut montrer une app décochée.
+- Une app cochée lancée pendant le partage n'est listée par ScreenCaptureKit qu'une fois
+  sa première fenêtre ouverte : le filtre est relu chaque seconde, 15 secondes au plus.
+
 Cadrage détaillé du lot 1, mesures comprises : [docs/regionshare-lot1-brief.md](regionshare-lot1-brief.md).
+Cadrage du lot 2 : [docs/regionshare-lot2-brief.md](regionshare-lot2-brief.md).

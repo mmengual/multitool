@@ -14,7 +14,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Chatter Blocker | en place | Filtre les doubles frappes d'un switch mécanique défectueux (seuil par touche, en ms). Se met en pause quand un jeu est au premier plan. |
 | Window Mover | en place | Déplace ou redimensionne n'importe quelle fenêtre en maintenant des modificateurs et en glissant à la souris. |
 | Inversion ⌘ / ⌥ | en place | Inverse Commande et Option clavier par clavier, en pilotant le réglage Touches de modification de macOS. |
-| Partage de zone | en place | Diffuse une zone de l'écran dans la fenêtre « Multitool — Scène », que Meet, Teams ou Zoom partagent comme une fenêtre. |
+| Partage de zone | en place | Diffuse une zone de l'écran dans la fenêtre « Multitool — Scène », que Meet, Teams ou Zoom partagent comme une fenêtre. La zone peut être limitée aux fenêtres des apps cochées. |
 | Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
 | Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte), enregistrement animé d'une zone, lu en boucle dans la galerie, monté (rognures, passages retirés, vitesse) sans toucher à l'original et exporté en MP4 ou en GIF. Module désactivé par défaut. |
@@ -85,7 +85,16 @@ Dans Meet, Teams ou Zoom, partager une fenêtre puis cliquer cette fenêtre dans
 sélecteur de macOS. « Garer la scène » la range au bord de l'écran avec 60 points
 visibles, le partage continue. La page du module règle la cadence (15 ou 30 images par
 seconde) et la hauteur maximale de l'image (1080 px, 1440 px ou celle de l'écran), qui
-fixe la résolution reçue par les participants.
+fixe la résolution reçue par les participants. Sa section « Apps partagées » commence
+par l'interrupteur « Limiter aux apps cochées », éteint par défaut, puis liste les apps
+qui ont une fenêtre. Allumé, la scène ne montre que les fenêtres des apps cochées, à leur
+place, et le reste de la zone en noir : une app non cochée passée devant n'apparaît pas,
+et l'image est entièrement noire si aucune app cochée n'a de fenêtre. Éteint, toute la
+zone est partagée et la liste reste retenue. Le choix s'applique au partage en cours,
+comme le lancement ou la fermeture d'une app cochée. Si la mise à jour de l'image échoue
+interrupteur allumé, le partage s'arrête avec un message. Pendant un partage, le volet et
+le popover montrent ce que l'image contient réellement (« Toute la zone », « 2 apps » ou
+« Aucune app à montrer : image noire »).
 
 Sans ce certificat, le script signe en ad hoc : chaque build change alors d'empreinte,
 et macOS peut garder une ancienne entrée Accessibilité qui bloque la nouvelle demande.
@@ -115,6 +124,15 @@ Options de développement, à passer au binaire
   puis gare la scène, change la configuration et vérifie les deux. Les options de cadence
   et de hauteur remplacent les réglages le temps de l'essai, sans les écrire. Lecture :
   `log show --last 5m --predicate 'subsystem == "com.mmengual.multitool"' --info` ;
+- `--share-demo --share-apps <bundle id,...> [--share-region x,y,w,h] [--share-images <dossier>]`
+  partage la zone (points depuis le coin haut gauche de l'écran, celle de la démo par
+  défaut) limitée à ces apps, mire gardée, et écrit l'image reçue dans `apps.png`. Ouvre
+  ensuite une 2e mire et écrit `nouvelle-fenetre.png`. Puis, pendant le partage et par le
+  même chemin que le volet : interrupteur éteint (`tout.png`), rallumé (`retour.png`),
+  allumé sans app (`noir.png`), puis sans la mire (`noir-sans-mire.png`), dans le dossier
+  indiqué (le dossier temporaire par défaut). Les mises à jour, les filtres posés et les
+  images reçues autour de chaque changement vont au journal. Le choix des apps ne passe
+  pas par les réglages ;
 - `--update-in-background` cherche une mise à jour sans fenêtre et l'installe à la fermeture.
 
 Commandes traitées sans démarrer l'app (pas d'icône, pas de fenêtre) :
