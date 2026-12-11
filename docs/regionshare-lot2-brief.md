@@ -1,7 +1,7 @@
 # Brief : Partage, lot 2 (choix des apps)
 
 Branche `regionshare-lot2`, à créer depuis `main` (0.12.0, `28d1372`). Cible : macOS 27.2,
-minimum macOS 14. Statut : proposé le 11 décembre 2026, en attente de l'accord de Maxime.
+minimum macOS 14. Accord de Maxime du 11 décembre 2026 (n° 1640).
 
 Besoin de Maxime (10 décembre 2026) : partager plusieurs apps choisies à la fois, sans le
 reste du bureau. Décision n° 1624 du 11 décembre : la scène montre une zone tracée, réduite
