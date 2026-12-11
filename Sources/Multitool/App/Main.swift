@@ -29,6 +29,17 @@ enum Main {
             print("toggle: ok")
             exit(0)
         }
+        // `--activation-thief <seconds>`: started by `--capture-share-test --steal-activation`,
+        // a 2nd process that takes the activation as another app would, without any window,
+        // then quits. Nothing of the app starts.
+        if let i = CommandLine.arguments.firstIndex(of: "--activation-thief") {
+            let seconds = CommandLine.arguments.indices.contains(i + 1) ? Double(CommandLine.arguments[i + 1]) ?? 3 : 3
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            DispatchQueue.main.async { app.activate(ignoringOtherApps: true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
+            app.run()
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

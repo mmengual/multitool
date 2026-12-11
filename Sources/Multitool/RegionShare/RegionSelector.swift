@@ -45,6 +45,9 @@ final class RegionSelector: NSObject {
         window?.orderOut(nil)
         window = nil
     }
+
+    /// `--capture-share-test`: the overlay while it is shown.
+    var demoWindow: NSWindow? { window }
 }
 
 private final class SelectorWindow: NSWindow {
@@ -62,6 +65,12 @@ private final class SelectorView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { false }
+
+    /// The drag starts with the first click even when Multitool lost the activation after
+    /// the overlay opened (a popover closing hands it back to the previous app, another
+    /// app activates itself). Without it, that click only activates Multitool and the drag
+    /// never reaches the view: the overlay stays, and the next click closes it empty.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         startPoint = event.locationInWindow

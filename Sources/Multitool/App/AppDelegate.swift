@@ -168,6 +168,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // `--capture-share-test <folder> [--share-focus <bundle id,...>] [--steal-activation]`:
+        // a region capture through the shortcut's path, without a share, then during a share
+        // of the demo's region, then during a share of these apps. Each time, the app's
+        // activation, the key window, the selector's rank in the window list and the guard
+        // are written to the log, then a single synthetic drag is posted on the selector and
+        // the pointer put back. With `--steal-activation`, a 2nd process of this binary takes
+        // the activation once the selector is shown, before the drag, as another app or a
+        // popover handing the activation back does. The image goes to <folder>, never to
+        // the gallery.
+        if let i = args.firstIndex(of: "--capture-share-test"), args.indices.contains(i + 1) {
+            let folder = URL(fileURLWithPath: args[i + 1], isDirectory: true)
+            let focusApps = args.firstIndex(of: "--share-focus")
+                .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                .map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+            let steal = args.contains("--steal-activation")
+            Task { await CaptureShareTest.run(folder: folder, focusApps: focusApps, stealActivation: steal) }
+        }
         // `--montage-demo <folder> [--record-seconds n]` checks the montage timeline on
         // fixed cases, records like `--record-demo`, edits the recording (trims of 0.5 s,
         // a cut of 1 s in the middle, speed 2), waits for its render, exports the edited
@@ -1143,6 +1160,196 @@ enum ShareDemo {
         getrusage(RUSAGE_SELF, &usage)
         func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000 }
         return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+}
+
+/// `--capture-share-test`: a region capture started as the shortcut starts it, without a
+/// share, during a share of a region, during a share of apps. The selector gets one
+/// synthetic drag of 320 × 180 points: a capture of that size must come out, and the
+/// share must go on. The image never reaches the gallery.
+@MainActor
+enum CaptureShareTest {
+    /// The drag, from the top left corner of the selector's screen, in points.
+    private static let drag = CGRect(x: 150, y: 150, width: 320, height: 180)
+
+    static func run(folder: URL, focusApps: [String]?, stealActivation: Bool) async {
+        // Never asks: the permissions are the user's to give.
+        guard CGPreflightScreenCaptureAccess() else {
+            Log.screenshot.error("capture share test: Screen Recording permission missing")
+            return
+        }
+        guard CGPreflightPostEventAccess() else {
+            Log.screenshot.error("capture share test: permission to post events missing")
+            return
+        }
+        guard let screen = NSScreen.screens.first else { return }
+        // The launch settles.
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        var results: [String] = []
+        results.append(await probe("no share", share: nil, steal: stealActivation, folder: folder))
+
+        let share = RegionShareController.shared
+        let pattern = RecordDemo.PatternWindow(region: RecordDemo.region, screen: screen, moving: true)
+        pattern.orderFrontRegardless()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let keeping = pattern.windowNumber > 0 ? [CGWindowID(pattern.windowNumber)] : []
+        await share.startDemo(region: RecordDemo.region, screen: screen, fps: 15, maxHeight: 1080, keeping: keeping)
+        if case .sharing = share.state {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            results.append(await probe("region share", share: share, steal: stealActivation, folder: folder))
+        } else {
+            Log.screenshot.error("capture share test: region share not started: \(String(describing: share.state), privacy: .public)")
+            results.append("region share: not started")
+        }
+        await share.stop()
+        pattern.close()
+
+        if let focusApps, !focusApps.isEmpty {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await share.startFocusDemo(apps: Set(focusApps), screen: screen, fps: 15, maxHeight: 1080)
+            if case .sharing = share.state {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                results.append(await probe("apps share", share: share, steal: stealActivation, folder: folder))
+            } else {
+                Log.screenshot.error("capture share test: apps share not started: \(String(describing: share.state), privacy: .public)")
+                results.append("apps share: not started")
+            }
+            await share.stop()
+        }
+        Log.screenshot.notice("capture share test: done: \(results.joined(separator: " | "), privacy: .public)")
+    }
+
+    /// One capture, one drag. Returns the outcome in a line. `steal`: another process takes
+    /// the activation between the selector and the drag.
+    private static func probe(_ step: String, share: RegionShareController?, steal: Bool, folder: URL) async -> String {
+        let module = ScreenshotModule.shared
+        var image: CGImage?
+        module.demoImageSink = { image = $0 }
+        defer { module.demoImageSink = nil }
+        let receivedBefore = share?.demoCounts.received ?? 0
+        Log.screenshot.notice("capture share test: \(step, privacy: .public): before: \(state(), privacy: .public)")
+        module.captureRegion()
+        Log.screenshot.notice("capture share test: \(step, privacy: .public): right after show: \(state(), privacy: .public)")
+        // The window server shows an opened window after a short while.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        Log.screenshot.notice("capture share test: \(step, privacy: .public): 0.5 s after show: \(state(), privacy: .public)")
+        var thief: Process?
+        defer { thief?.terminate() }
+        if steal {
+            thief = stealActivation()
+            let until = Date().addingTimeInterval(1.5)
+            while NSApp.isActive, Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
+            Log.screenshot.notice("capture share test: \(step, privacy: .public): activation taken by pid \(thief?.processIdentifier ?? 0): \(state(), privacy: .public)")
+        }
+
+        guard let window = module.demoSelectorWindow, let selectorScreen = window.screen,
+              isOnScreen(CGWindowID(window.windowNumber)) else {
+            module.demoCancelSelection()
+            let outcome = "\(step): no selector on screen, no drag posted"
+            Log.screenshot.error("capture share test: \(outcome, privacy: .public)")
+            return outcome
+        }
+        await postDrag(on: selectorScreen)
+        let deadline = Date().addingTimeInterval(3)
+        while image == nil, module.demoSelectorWindow != nil || module.demoBusy, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        Log.screenshot.notice("capture share test: \(step, privacy: .public): after the drag: \(state(), privacy: .public)")
+
+        let outcome: String
+        if let image {
+            let expected = "\(Int(drag.width * selectorScreen.backingScaleFactor))×\(Int(drag.height * selectorScreen.backingScaleFactor))"
+            let file = folder.appendingPathComponent(step.replacingOccurrences(of: " ", with: "-") + ".png")
+            outcome = "\(step): image \(image.width)×\(image.height) px (\(expected) expected), \(write(image, to: file))"
+        } else if module.demoSelectorWindow != nil {
+            module.demoCancelSelection()
+            outcome = "\(step): no image, the selector was still shown 3 s after the drag"
+        } else {
+            outcome = "\(step): no image, the selector closed without a selection"
+        }
+        var line = outcome
+        if let share {
+            // The share goes on: still sharing, images still received.
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            line += ", share \(String(describing: share.state)), \(share.demoCounts.received - receivedBefore) images received during the step"
+        }
+        Log.screenshot.notice("capture share test: \(line, privacy: .public)")
+        return line
+    }
+
+    /// This binary again, in `--activation-thief` mode: it activates itself for 3 s, then quits.
+    private static func stealActivation() -> Process? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        process.arguments = ["--activation-thief", "3"]
+        do {
+            try process.run()
+            return process
+        } catch {
+            Log.screenshot.error("capture share test: activation thief not started: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// The app's activation, the key window, the selector and its rank in the window list.
+    private static func state() -> String {
+        let module = ScreenshotModule.shared
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontName = front.map { $0.processIdentifier == getpid() ? "this build" : ($0.bundleIdentifier ?? $0.localizedName ?? "?") } ?? "none"
+        let key = NSApp.keyWindow.map { "\($0.windowNumber) \($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title)" } ?? "none"
+        var text = "app active \(NSApp.isActive), frontmost app \(frontName), key window \(key), busy \(module.demoBusy)"
+        guard let selector = module.demoSelectorWindow else { return text + ", no selector" }
+        text += ", selector \(selector.windowNumber) visible \(selector.isVisible) key \(selector.isKeyWindow)"
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        guard let rank = list.firstIndex(where: { ($0[kCGWindowNumber] as? Int) == selector.windowNumber }) else {
+            return text + ", not in the on-screen window list"
+        }
+        let layer = list[rank][kCGWindowLayer] as? Int ?? -1
+        // The windows in front of it, on its screen or not: a higher layer covers it.
+        let ahead = list[..<rank].filter { ($0[kCGWindowLayer] as? Int ?? 0) >= layer }.map {
+            "\($0[kCGWindowOwnerName] as? String ?? "?") layer \($0[kCGWindowLayer] as? Int ?? -1)"
+        }
+        return text + ", rank \(rank) layer \(layer), windows of its layer or above in front: "
+            + (ahead.isEmpty ? "none" : ahead.joined(separator: ", "))
+    }
+
+    private static func isOnScreen(_ id: CGWindowID) -> Bool {
+        let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[CFString: Any]])?.first
+        return info?[kCGWindowIsOnscreen] as? Bool ?? false
+    }
+
+    /// Down, 2 drags, up, about 250 ms in all, then the pointer back where it was.
+    private static func postDrag(on screen: NSScreen) async {
+        let mainHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        // Global display coordinates: top left origin, on the main screen.
+        let origin = CGPoint(x: screen.frame.minX, y: mainHeight - screen.frame.maxY)
+        let start = CGPoint(x: origin.x + drag.minX, y: origin.y + drag.minY)
+        let end = CGPoint(x: origin.x + drag.maxX, y: origin.y + drag.maxY)
+        let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        let pointer = CGEvent(source: nil)?.location
+        let source = CGEventSource(stateID: .hidSystemState)
+        let steps: [(CGEventType, CGPoint)] = [(.leftMouseDown, start), (.leftMouseDragged, middle),
+                                               (.leftMouseDragged, end), (.leftMouseUp, end)]
+        for (type, point) in steps {
+            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+            // The app handles each event as it comes, as with a real drag.
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        if let pointer { CGWarpMouseCursorPosition(pointer) }
+        Log.screenshot.notice("capture share test: drag posted from \(Int(start.x)),\(Int(start.y)) to \(Int(end.x)),\(Int(end.y)), pointer put back")
+    }
+
+    private static func write(_ image: CGImage, to url: URL) -> String {
+        let rep = NSBitmapImageRep(cgImage: image)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            try png.write(to: url)
+            return "written to \(url.path)"
+        } catch {
+            return "not written: \(error.localizedDescription)"
+        }
     }
 }
 

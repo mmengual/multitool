@@ -160,6 +160,19 @@ Options de développement, à passer au binaire
   (`apres-quitter.png`). Une 2e app d'essai, montrée ensuite, quitte moins de 5 s après
   (`apres-quitter-2.png`). Après l'arrêt, envoie un signal tardif du suivi arrêté. L'état du
   flux, les délais et les images reçues autour de chaque changement vont au journal ;
+- `--capture-share-test <dossier> [--share-focus <bundle id,...>] [--steal-activation]`
+  lance une capture de zone par le chemin du raccourci sans partage, puis pendant un
+  partage de la zone de la démo, puis pendant un partage de ces apps. À chaque fois, il
+  écrit au journal l'activation de Multitool, la fenêtre clé, le rang du sélecteur dans la
+  liste des fenêtres et la garde `busy`, poste un seul glisser de 320 × 180 points sur le
+  sélecteur, remet le pointeur en place et écrit l'image dans le dossier, jamais dans la
+  galerie. Le partage doit rester `sharing` et continuer de recevoir des images. Avec
+  `--steal-activation`, une 2e copie du binaire prend l'activation entre l'ouverture du
+  sélecteur et le glisser, comme une autre app ou un popover qui se ferme : c'est la preuve
+  rejouable du correctif du premier clic sur le sélecteur (sans lui, le sélecteur reste
+  affiché et aucune image ne sort).
+  Le binaire partage la galerie et les réglages de l'app installée : le lancer avec
+  `CFFIXED_USER_HOME=<dossier temporaire>` pour les isoler ;
 - `--update-in-background` cherche une mise à jour sans fenêtre et l'installe à la fermeture.
 
 Commandes traitées sans démarrer l'app (pas d'icône, pas de fenêtre) :

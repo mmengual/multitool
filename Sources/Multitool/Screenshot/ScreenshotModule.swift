@@ -126,6 +126,22 @@ final class ScreenshotModule {
         CaptureWindowController.shared.show()
     }
 
+    // MARK: Development
+
+    /// `--capture-share-test`: when set, a capture's image ends here, never in the
+    /// gallery, and the captures window isn't opened on it.
+    var demoImageSink: ((CGImage) -> Void)?
+    /// `--capture-share-test`: the guard and the selector's overlay.
+    var demoBusy: Bool { busy }
+    var demoSelectorWindow: NSWindow? { selector.demoWindow }
+
+    /// `--capture-share-test`: closes a selector left open, as Escape would.
+    func demoCancelSelection() {
+        guard selector.demoWindow != nil else { return }
+        selector.hide()
+        busy = false
+    }
+
     // MARK: Recording
 
     /// The shortcut: starts (region selection first) or stops. Ignored while
@@ -237,6 +253,10 @@ final class ScreenshotModule {
         var stillOn: Bool { switchOffs == generation }
         do {
             let image = try await CaptureEngine.capture(screen: screen, region: region, excluding: excluding)
+            if let sink = demoImageSink {
+                sink(image)
+                return
+            }
             guard let item = await CaptureStore.shared.add(image: image, scale: Double(screen.backingScaleFactor)) else {
                 if reopen && stillOn { CaptureWindowController.shared.show() }
                 return
