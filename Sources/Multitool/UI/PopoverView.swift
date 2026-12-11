@@ -55,6 +55,9 @@ struct PopoverView: View {
                 }
                 OrbeFilet(inset: 0)
                 row(.regionShare, status: RegionShareStatus.text(share)) {
+                    if case .sharing = share.state {
+                        RegionShareSceneButton(compact: true)
+                    }
                     RegionShareButton(compact: true)
                 }
                 if case .sharing = share.state {

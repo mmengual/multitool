@@ -14,7 +14,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Chatter Blocker | en place | Filtre les doubles frappes d'un switch mécanique défectueux (seuil par touche, en ms). Se met en pause quand un jeu est au premier plan. |
 | Window Mover | en place | Déplace ou redimensionne n'importe quelle fenêtre en maintenant des modificateurs et en glissant à la souris. |
 | Inversion ⌘ / ⌥ | en place | Inverse Commande et Option clavier par clavier, en pilotant le réglage Touches de modification de macOS. |
-| Partage de zone | en place | Diffuse une zone de l'écran dans une fenêtre invisible que Teams, Zoom ou Meet peuvent partager. |
+| Partage de zone | en place | Diffuse une zone de l'écran dans la fenêtre « Multitool — Scène », que Meet, Teams ou Zoom partagent comme une fenêtre. |
 | Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
 | Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte), enregistrement animé d'une zone, lu en boucle dans la galerie, monté (rognures, passages retirés, vitesse) sans toucher à l'original et exporté en MP4 ou en GIF. Module désactivé par défaut. |
@@ -79,6 +79,14 @@ Au premier lancement, accorder la permission **Accessibilité** (Réglages Syst�
 Confidentialité et sécurité → Accessibilité). Le partage de zone demande aussi
 **Enregistrement de l'écran**. La page Autorisations des réglages montre l'état des deux.
 
+Partage de zone : « Choisir une zone » ouvre le tracé sur l'écran sous le pointeur, et
+c'est cet écran qui est capturé. La zone s'affiche dans la fenêtre « Multitool — Scène ».
+Dans Meet, Teams ou Zoom, partager une fenêtre puis cliquer cette fenêtre dans le
+sélecteur de macOS. « Garer la scène » la range au bord de l'écran avec 60 points
+visibles, le partage continue. La page du module règle la cadence (15 ou 30 images par
+seconde) et la hauteur maximale de l'image (1080 px, 1440 px ou celle de l'écran), qui
+fixe la résolution reçue par les participants.
+
 Sans ce certificat, le script signe en ad hoc : chaque build change alors d'empreinte,
 et macOS peut garder une ancienne entrée Accessibilité qui bloque la nouvelle demande.
 Dans ce cas, supprimer l'entrée Multitool de la liste puis relancer.
@@ -100,6 +108,13 @@ Options de développement, à passer au binaire
 - `--stress-resize` redimensionne la fenêtre au premier plan 10 fois par seconde pendant 30 s ;
 - `--snapshot <fichier.png>` dessine la fenêtre au premier plan dans un PNG au bout de 12 s,
   sans autorisation d'enregistrement de l'écran ;
+- `--share-demo [--share-seconds n] [--share-screen i] [--share-fps n] [--share-max-height n]`
+  partage la zone (100, 100, 640, 400) de l'écran principal (ou de l'écran `i`) au-dessus
+  d'une mire animée, pendant n secondes (10 par défaut), après n secondes au repos. Écrit
+  dans le journal les images reçues et posées, le temps processeur, la taille de l'image,
+  puis gare la scène, change la configuration et vérifie les deux. Les options de cadence
+  et de hauteur remplacent les réglages le temps de l'essai, sans les écrire. Lecture :
+  `log show --last 5m --predicate 'subsystem == "com.mmengual.multitool"' --info` ;
 - `--update-in-background` cherche une mise à jour sans fenêtre et l'installe à la fermeture.
 
 Commandes traitées sans démarrer l'app (pas d'icône, pas de fenêtre) :
@@ -173,7 +188,7 @@ Sources/Multitool/
   ChatterBlocker/  event tap clavier, statistiques, détection des jeux
   KeyRemap/        inversion ⌘ / ⌥ par le réglage macOS de chaque clavier
   WindowMover/     déplacement et redimensionnement des fenêtres
-  RegionShare/     sélection de zone, capture ScreenCaptureKit, fenêtre de partage
+  RegionShare/     sélection de zone, capture ScreenCaptureKit, scène partagée
   Monitor/         échantillonnage, anomalies, service de lecture, nettop
   Startup/         inventaire Démarrage (launchd, ouverture de session, BTM), actions, journal
 Sources/MultitoolShared/  protocole XPC et lecture des processus, communs à l'app et au service

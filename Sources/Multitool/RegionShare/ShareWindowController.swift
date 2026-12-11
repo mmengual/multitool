@@ -1,43 +1,52 @@
 import AppKit
 import CoreMedia
 import CoreVideo
-import Combine
 
-/// Invisible (alpha=0) window kept on-screen so external capture apps
-/// (Teams, Zoom, Meet, …) can list it as a shareable window. Frames are
-/// assigned to a CALayer via IOSurface — that goes through the WindowServer's
-/// standard compositing path, which is the most compatible route for
-/// third-party screen-capture pipelines.
+/// The scene: the window Meet, Teams and Zoom share, picked in macOS's window picker.
+/// Tests on macOS 27.2 (`probes/share-probe`): an invisible window can't be picked,
+/// and a visible one kept out of Mission Control (`.stationary`, `.ignoresCycle`) isn't
+/// shared. So the scene is a plain window: normal level, opaque, default collection
+/// behavior. Parked at a screen edge with 60 points visible, it is still shared.
+/// Its content is 1 point per image pixel at the scale of its screen: the visio app
+/// receives the image at its own size. Frames are assigned to a CALayer as IOSurfaces.
+@MainActor
 final class ShareWindowController: NSObject, NSWindowDelegate {
+    static let title = "Multitool — Scène"
+    /// Left on screen when parked: the title bar and a strip of the image.
+    private static let parkedVisible: CGFloat = 60
+
     private(set) var window: NSWindow?
     private var contentLayer: CALayer?
-    private var cancellable: AnyCancellable?
-    private var lastBuffer: CMSampleBuffer?
+    /// The buffer whose IOSurface the layer shows. Retained while the layer holds the
+    /// surface: once released, ScreenCaptureKit writes the next frames into it.
+    private var shownBuffer: CMSampleBuffer?
+    private var imagePixels = CGSize.zero
+    /// The screen of the shared region: the scene is centered on it and parked at its edges.
+    private var home: NSScreen?
     var onClose: (() -> Void)?
 
-    static let titleSentinel = "Multitool — Region"
+    /// `--share-demo`: images posted on the layer, and the size of the last one.
+    private(set) var posted = 0
+    private(set) var lastImageSize = CGSize.zero
 
-    func show(region: CGRect, frames: AnyPublisher<CMSampleBuffer, Never>) {
-        let size = NSSize(width: max(region.width, 200), height: max(region.height, 150))
+    /// Opens the scene in front, centered on `screen`.
+    func show(imagePixels: CGSize, on screen: NSScreen) {
+        close()
+        self.imagePixels = imagePixels
+        home = screen
+        let size = contentSize(scale: screen.backingScaleFactor)
 
-        let w = NSWindow(
+        let w = SceneWindow(
             contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.titled, .closable, .resizable],
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        w.title = Self.titleSentinel
-        w.center()
+        w.title = Self.title
         w.isReleasedWhenClosed = false
         w.delegate = self
-        w.alphaValue = 0
-        w.ignoresMouseEvents = true
         w.hidesOnDeactivate = false
-        // Push it behind every regular window so it never flashes during
-        // Mission Control or Cmd-Tab. It stays in the WindowServer's list
-        // (capturable) but is visually inert.
-        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)))
-        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        w.tabbingMode = .disallowed
 
         let container = NSView(frame: NSRect(origin: .zero, size: size))
         container.wantsLayer = true
@@ -50,18 +59,53 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         contentLayer = layer
 
         w.contentView = container
-        w.orderFront(nil)
         window = w
-
-        cancellable = frames.sink { [weak self] buffer in
-            self?.update(with: buffer)
-        }
+        bringForward()
     }
 
-    private func update(with buffer: CMSampleBuffer) {
-        // Retain the latest buffer so the IOSurface stays alive for as long
-        // as the layer holds a reference to it.
-        lastBuffer = buffer
+    /// After a change of the image size: the scene keeps its top left corner, or its parked place.
+    func resize(imagePixels: CGSize, parked: Bool) {
+        self.imagePixels = imagePixels
+        applyContentSize()
+        if parked { park() }
+    }
+
+    /// Centered on the region's screen, above the other windows.
+    func bringForward() {
+        guard let w = window, let screen = home ?? w.screen else { return }
+        let visible = screen.visibleFrame
+        let size = w.frame.size
+        w.setFrameOrigin(NSPoint(x: (visible.midX - size.width / 2).rounded(),
+                                 y: min(visible.midY - size.height / 2, visible.maxY - size.height).rounded()))
+        w.orderFrontRegardless()
+    }
+
+    /// Against the first free edge of the region's screen (bottom, right, left), 60 points
+    /// visible: an edge another screen touches would put the scene on that screen. Without
+    /// a free edge, the scene stays in place behind the other windows.
+    func park() {
+        guard let w = window, let screen = home ?? w.screen else { return }
+        let others = NSScreen.screens.filter { $0 != screen }.map(\.frame)
+        let frame = screen.frame
+        let visible = screen.visibleFrame
+        let size = w.frame.size
+        let middleY = min(visible.midY - size.height / 2, visible.maxY - size.height)
+        let origin: NSPoint
+        if !others.contains(where: { abs($0.maxY - frame.minY) < 1 && $0.minX < frame.maxX && $0.maxX > frame.minX }) {
+            origin = NSPoint(x: visible.midX - size.width / 2, y: visible.minY + Self.parkedVisible - size.height)
+        } else if !others.contains(where: { abs($0.minX - frame.maxX) < 1 && $0.minY < frame.maxY && $0.maxY > frame.minY }) {
+            origin = NSPoint(x: visible.maxX - Self.parkedVisible, y: middleY)
+        } else if !others.contains(where: { abs($0.maxX - frame.minX) < 1 && $0.minY < frame.maxY && $0.maxY > frame.minY }) {
+            origin = NSPoint(x: visible.minX + Self.parkedVisible - size.width, y: middleY)
+        } else {
+            w.orderBack(nil)
+            return
+        }
+        w.setFrameOrigin(NSPoint(x: origin.x.rounded(), y: origin.y.rounded()))
+    }
+
+    /// Main thread only.
+    func display(_ buffer: CMSampleBuffer) {
         guard let layer = contentLayer,
               let pixelBuffer = CMSampleBufferGetImageBuffer(buffer),
               let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue()
@@ -70,22 +114,50 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         CATransaction.setDisableActions(true)
         layer.contents = surface
         CATransaction.commit()
+        shownBuffer = buffer
+        posted += 1
+        lastImageSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
     }
 
     func close() {
-        cancellable = nil
-        lastBuffer = nil
         window?.delegate = nil
         window?.close()
-        window = nil
-        contentLayer = nil
+        reset()
     }
 
     func windowWillClose(_ notification: Notification) {
-        cancellable = nil
-        lastBuffer = nil
-        window = nil
-        contentLayer = nil
+        reset()
         onClose?()
     }
+
+    /// Moved to a screen of another scale: 1 point per image pixel again.
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        applyContentSize()
+    }
+
+    private func reset() {
+        window = nil
+        contentLayer = nil
+        shownBuffer = nil
+        home = nil
+    }
+
+    private func contentSize(scale: CGFloat) -> NSSize {
+        NSSize(width: (imagePixels.width / scale).rounded(), height: (imagePixels.height / scale).rounded())
+    }
+
+    private func applyContentSize() {
+        guard let w = window else { return }
+        let size = contentSize(scale: w.backingScaleFactor)
+        let current = w.contentRect(forFrameRect: w.frame)
+        guard current.size != size else { return }
+        // Top left corner kept: the title bar stays where it was.
+        let content = NSRect(x: current.minX, y: current.maxY - size.height, width: size.width, height: size.height)
+        w.setFrame(w.frameRect(forContentRect: content), display: true)
+    }
+}
+
+/// Not pulled back into the screen: a parked scene is mostly off-screen.
+private final class SceneWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }

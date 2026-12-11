@@ -59,22 +59,40 @@ struct WindowMoverPane: View {
 
 struct RegionSharePane: View {
     @ObservedObject private var share = RegionShareController.shared
+    @ObservedObject private var settings = Settings.shared
     @State private var screenRecording = Permissions.screenRecording
 
     var body: some View {
         PaneForm {
             OrbeSection(title: "Partage",
-                        note: "Choisissez une zone de l'écran : Multitool la diffuse dans une fenêtre nommée « \(ShareWindowController.titleSentinel) ». Dans Teams, Zoom ou Meet, partagez cette fenêtre plutôt que tout l'écran.") {
+                        note: "Tracez une zone sur l'écran sous le pointeur : Multitool la diffuse dans la fenêtre « \(ShareWindowController.title) ». Dans Meet, Teams ou Zoom, partagez une fenêtre puis cliquez « \(ShareWindowController.title) ». Garée au bord de l'écran, la scène reste partagée.") {
                 OrbeRow(title: "Zone partagée") {
                     OrbeBadge(ton: RegionShareStatus.ton(share), text: RegionShareStatus.text(share))
                     RegionShareButton()
                 }
                 if case .sharing = share.state {
+                    OrbeFilet()
+                    OrbeRow(title: "Scène") {
+                        RegionShareSceneButton()
+                    }
                     OrbeFilet(inset: 0)
                     SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher())
                         .frame(height: 220)
                         .clipShape(RoundedRectangle(cornerRadius: Orbe.Rayon.m))
                         .padding(Orbe.Space.s4)
+                }
+            }
+
+            OrbeSection(title: "Image",
+                        note: "La hauteur maximale fixe la résolution reçue par les participants. 30 images par seconde rendent une vidéo plus fluide et consomment davantage. Un changement s'applique au partage en cours.") {
+                OrbeRow(title: "Images par seconde") {
+                    OrbeSegmented(selection: $settings.regionShareFPS,
+                                  options: Settings.regionShareFPSChoices.map { ($0, "\($0)") })
+                }
+                OrbeFilet()
+                OrbeRow(title: "Hauteur maximale") {
+                    OrbeSegmented(selection: $settings.regionShareMaxHeight,
+                                  options: Settings.regionShareMaxHeightChoices.map { ($0, $0 > 0 ? "\($0) px" : "Écran") })
                 }
             }
 
@@ -90,6 +108,23 @@ struct RegionSharePane: View {
             }
         }
         .refreshEverySecond { screenRecording = Permissions.screenRecording }
+    }
+}
+
+/// During a share: parks the scene at the screen's edge, or brings it back in front.
+/// Used by the pane and the popover.
+struct RegionShareSceneButton: View {
+    @ObservedObject private var share = RegionShareController.shared
+    var compact = false
+
+    var body: some View {
+        if share.sceneParked {
+            Button("Montrer la scène") { share.showScene() }
+                .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+        } else {
+            Button("Garer la scène") { share.parkScene() }
+                .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+        }
     }
 }
 

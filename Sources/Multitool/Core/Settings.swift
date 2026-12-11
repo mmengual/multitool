@@ -143,6 +143,20 @@ final class Settings: ObservableObject {
         didSet { defaults.set(screenshotAnnotationWeight, forKey: "screenshot.annotationWeight") }
     }
 
+    // MARK: Region share
+
+    /// Images per second of the share: 15 or 30.
+    @Published var regionShareFPS: Int = 15 {
+        didSet { defaults.set(regionShareFPS, forKey: "regionShare.fps") }
+    }
+    /// Highest height of the shared image, in pixels: 1080, 1440, or 0 for the screen's resolution.
+    @Published var regionShareMaxHeight: Int = 1080 {
+        didSet { defaults.set(regionShareMaxHeight, forKey: "regionShare.maxHeight") }
+    }
+
+    static let regionShareFPSChoices = [15, 30]
+    static let regionShareMaxHeightChoices = [1080, 1440, 0]
+
     // Measured from the key's release: a bounce lands within a few tens of ms of it.
     static let thresholdRange: ClosedRange<Int> = 10...100
     static let defaultExcludedApps = [
@@ -218,6 +232,14 @@ final class Settings: ObservableObject {
         if let v = defaults.string(forKey: "screenshot.annotationColor") { screenshotAnnotationColor = v }
         if let v = defaults.object(forKey: "screenshot.annotationWeight") as? Int {
             screenshotAnnotationWeight = min(max(v, 1), 3)
+        }
+
+        if let v = defaults.object(forKey: "regionShare.fps") as? Int, Self.regionShareFPSChoices.contains(v) {
+            regionShareFPS = v
+        }
+        if let v = defaults.object(forKey: "regionShare.maxHeight") as? Int,
+           Self.regionShareMaxHeightChoices.contains(v) {
+            regionShareMaxHeight = v
         }
     }
 

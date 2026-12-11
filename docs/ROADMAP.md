@@ -12,6 +12,7 @@ risqué, et chaque section se complète au fur et à mesure.
 | 2 | Processus & ressources | en cours | Diagnostic du poste et éléments de démarrage. Lecture seule d'abord, actions ensuite. Quelques données demandent des droits admin. |
 | 3 | Menu Bar | en cours | Pas d'API publique pour gérer les icônes des autres apps : le module règle les interrupteurs par app de macOS 27, par un outil signé Developer ID. À revérifier à chaque version de macOS. |
 | 4 | Screenshot | en cours | Le plus gros chantier, et le plus personnel. Réutilise la sélection de zone et ScreenCaptureKit déjà présents. |
+| 5 | Partage | en cours | Module existant, repris pour Meet et Teams sur macOS 27 : sortie visible (la « scène »), puis choix des apps partagées. |
 
 ---
 
@@ -313,3 +314,27 @@ Questions ouvertes :
   par seconde, ou une coupe, ou une vitesse plus haute.
 - Cohabitation avec Shottr tant qu'il tient ⇧⌘3 et ⇧⌘4.
 - Hors première version : capture de fenêtre, floutage, recadrage.
+
+## 5. Partage
+
+**Besoin** (10 décembre 2026) : partager dans Meet et Teams plusieurs apps choisies, sans
+le reste du bureau, depuis un écran de 34 pouces trop chargé pour être partagé entier.
+
+Découpage en 2 lots :
+1. Scène visible et ressources : écrit, à essayer à l'écran. La sortie devient une fenêtre
+   normale et visible, « Multitool — Scène », que Meet, Teams et Zoom choisissent dans le
+   sélecteur de macOS. Elle se gare au bord de l'écran ou revient devant. La zone se trace
+   sur l'écran sous le pointeur, et c'est cet écran qui est capturé. Cadence 15 ou
+   30 images par seconde, hauteur limitée à 1080 px, 1440 px ou celle de l'écran.
+2. Choix des apps partagées : à cadrer.
+
+Décisions du lot 1 (11 décembre 2026) :
+- Abandon de la fenêtre invisible : le sélecteur de macOS 27 ne permet pas de la choisir.
+  Une fenêtre hors Mission Control (`.stationary`, `.ignoresCycle`) ne se partage pas, une
+  fenêtre normale garée au bord de l'écran avec 60 points visibles se partage.
+- La taille de la scène fixe la résolution reçue : 1 point de la scène par pixel d'image,
+  à l'échelle de l'écran qui la porte.
+- Toute l'app est exclue de la capture, comme pour l'enregistrement : la scène, le popover
+  et les réglages ouverts pendant le partage restent hors de l'image.
+
+Cadrage détaillé du lot 1, mesures comprises : [docs/regionshare-lot1-brief.md](regionshare-lot1-brief.md).

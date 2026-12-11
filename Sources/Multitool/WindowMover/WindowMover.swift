@@ -177,6 +177,8 @@ final class WindowMover {
         // loop: move them with AppKit, right here.
         if candidate.pid == getpid() {
             guard let window = ownWindow(matching: candidate.bounds) else { return pass(event) }
+            // The share scene's size is its image's: a window that can't be resized by hand isn't here either.
+            if kind == .resize, !window.styleMask.contains(.resizable) { return pass(event) }
             setSwallow(button, true)
             switch button {
             case .left: leftGen += 1

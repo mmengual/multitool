@@ -101,6 +101,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 3
             Task { await RecordDemo.run(seconds: max(1, seconds), exportFolder: folder) }
         }
+        // `--share-demo [--share-seconds n] [--share-screen i] [--share-fps n] [--share-max-height n]`
+        // shares the record demo's region of the main screen (or of `NSScreen.screens[i]`),
+        // over its moving pattern, for n seconds (10 by default), after n seconds at rest.
+        // Writes the images received and posted, the CPU time of the share and at rest, and
+        // the image size to the log, then parks the scene, reconfigures the stream, checks
+        // both, and stops the share. `--share-fps` and `--share-max-height` stand in for the
+        // settings during the run, without writing them.
+        if args.contains("--share-demo") {
+            let seconds = args.firstIndex(of: "--share-seconds")
+                .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 10
+            let screen = args.firstIndex(of: "--share-screen")
+                .flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? 0
+            let settings = Settings.shared
+            let fps = args.firstIndex(of: "--share-fps")
+                .flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? settings.regionShareFPS
+            let maxHeight = args.firstIndex(of: "--share-max-height")
+                .flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? settings.regionShareMaxHeight
+            Task {
+                await ShareDemo.run(seconds: max(1, seconds), screenIndex: screen, fps: max(1, fps),
+                                    maxHeight: max(0, maxHeight))
+            }
+        }
         // `--montage-demo <folder> [--record-seconds n]` checks the montage timeline on
         // fixed cases, records like `--record-demo`, edits the recording (trims of 0.5 s,
         // a cut of 1 s in the middle, speed 2), waits for its render, exports the edited
@@ -448,7 +470,7 @@ enum RecordDemo {
     }
 
     /// A small borderless window over the region: a block of color crossing it.
-    private final class PatternWindow: NSWindow {
+    fileprivate final class PatternWindow: NSWindow {
         private var timer: Timer?
 
         init(region: CGRect, screen: NSScreen, moving: Bool) {
@@ -494,6 +516,132 @@ enum RecordDemo {
                     brightness: 0.9, alpha: 1).setFill()
             NSRect(x: x, y: (bounds.height - side) / 2, width: side, height: side).fill()
         }
+    }
+}
+
+/// `--share-demo`: a share of the record demo's region, over its moving pattern,
+/// kept in the image. The CPU time is measured over the share only, without the launch.
+/// After the measure, the scene is parked and the stream reconfigured, each step checked.
+@MainActor
+enum ShareDemo {
+    /// `screenIndex`: in `NSScreen.screens`, 0 = the main screen.
+    static func run(seconds: Double, screenIndex: Int, fps: Int, maxHeight: Int) async {
+        // Never asks: the permission is the user's to give.
+        guard CGPreflightScreenCaptureAccess() else {
+            Log.app.error("share demo: Screen Recording permission missing")
+            return
+        }
+        guard NSScreen.screens.indices.contains(screenIndex) else {
+            Log.app.error("share demo: no screen \(screenIndex)")
+            return
+        }
+        let screen = NSScreen.screens[screenIndex]
+        geometryChecks(screen: screen)
+        let pattern = RecordDemo.PatternWindow(region: RecordDemo.region, screen: screen, moving: true)
+        pattern.orderFrontRegardless()
+        // The launch settles, then the app at rest over the pattern is measured for the
+        // same duration: the share's own cost is the difference.
+        try? await Task.sleep(nanoseconds: 10_000_000_000)
+        let restBefore = cpuSeconds()
+        let restStart = Date()
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        let rest = cpuSeconds() - restBefore
+        let restElapsed = Date().timeIntervalSince(restStart)
+        let keeping = pattern.windowNumber > 0 ? [CGWindowID(pattern.windowNumber)] : []
+        let share = RegionShareController.shared
+        await share.startDemo(region: RecordDemo.region, screen: screen, fps: fps, maxHeight: maxHeight,
+                              keeping: keeping)
+        guard case .sharing = share.state else {
+            Log.app.error("share demo: share not started: \(String(describing: share.state), privacy: .public)")
+            pattern.close()
+            return
+        }
+        // The window server shows a moved or opened window after a short while.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        logScene("in front", share)
+        let cpuBefore = cpuSeconds()
+        let countsBefore = share.demoCounts
+        let start = Date()
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        let elapsed = Date().timeIntervalSince(start)
+        let cpu = cpuSeconds() - cpuBefore
+        let counts = share.demoCounts
+        let received = counts.received - countsBefore.received
+        let posted = counts.posted - countsBefore.posted
+        // Notice: kept in the log store, readable after the run with `log show`.
+        Log.app.notice("""
+            share demo: \(elapsed, format: .fixed(precision: 2)) s, \
+            \(received) images received, \(posted) posted, \
+            CPU \(cpu, format: .fixed(precision: 3)) s user+system \
+            (\(cpu / elapsed * 100, format: .fixed(precision: 1)) % of a core), \
+            at rest before \(rest, format: .fixed(precision: 3)) s \
+            (\(rest / restElapsed * 100, format: .fixed(precision: 1)) %), \
+            image \(Int(counts.imageSize.width))×\(Int(counts.imageSize.height)) px, \
+            \(share.demoSettings, privacy: .public)
+            """)
+
+        // Parked: the images keep coming.
+        share.parkScene()
+        let beforeParked = share.demoCounts.posted
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        logScene("parked, \(share.demoCounts.posted - beforeParked) images posted in 2 s", share)
+        // Reconfigured to 200 px high at 30 images/s: the image and the scene follow.
+        await share.demoReconfigure(fps: 30, maxHeight: 200)
+        let beforeReconfigured = share.demoCounts.posted
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        let size = share.demoCounts.imageSize
+        logScene("""
+            reconfigured to 200 px at 30 images/s, \(share.demoCounts.posted - beforeReconfigured) images \
+            posted in 2 s, image \(Int(size.width))×\(Int(size.height)) px
+            """, share)
+        share.showScene()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        logScene("shown again", share)
+        await share.stop()
+        pattern.close()
+    }
+
+    /// The scene as the window server lists it: what the visio app's picker sees.
+    private static func logScene(_ step: String, _ share: RegionShareController) {
+        guard let number = share.sceneWindowNumber,
+              let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(number))
+                as? [[CFString: Any]])?.first
+        else {
+            Log.app.error("share demo: scene \(step, privacy: .public): not in the window list")
+            return
+        }
+        let bounds = (info[kCGWindowBounds] as? [String: CGFloat]).map {
+            "\(Int($0["X"] ?? 0)),\(Int($0["Y"] ?? 0)) \(Int($0["Width"] ?? 0))×\(Int($0["Height"] ?? 0))"
+        } ?? "?"
+        Log.app.notice("""
+            share demo: scene \(step, privacy: .public): name \(info[kCGWindowName] as? String ?? "?", privacy: .public), \
+            layer \(info[kCGWindowLayer] as? Int ?? -1), alpha \(info[kCGWindowAlpha] as? Double ?? -1), \
+            on screen \(info[kCGWindowIsOnscreen] as? Bool ?? false), bounds \(bounds, privacy: .public)
+            """)
+    }
+
+    /// The whole screen at each height limit: the limit holds, the proportions stay.
+    private static func geometryChecks(screen: NSScreen) {
+        let region = CGRect(origin: .zero, size: screen.frame.size)
+        for limit in Settings.regionShareMaxHeightChoices {
+            guard let g = RegionShareController.geometry(region: region, screen: screen, maxHeight: limit) else {
+                Log.app.error("share demo: geometry at \(limit): none")
+                continue
+            }
+            let ratio = Double(g.width) / Double(g.height) / (region.width / region.height)
+            Log.app.notice("""
+                share demo: geometry of the whole screen at limit \(limit): \(g.width)×\(g.height) px, \
+                scalesToFit \(g.scalesToFit), proportion kept within \(abs(ratio - 1) * 100, format: .fixed(precision: 2)) %
+                """)
+        }
+    }
+
+    /// User and system CPU time of Multitool since its launch, in seconds.
+    private static func cpuSeconds() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
     }
 }
 
