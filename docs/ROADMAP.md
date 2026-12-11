@@ -12,7 +12,7 @@ risqué, et chaque section se complète au fur et à mesure.
 | 2 | Processus & ressources | en cours | Diagnostic du poste et éléments de démarrage. Lecture seule d'abord, actions ensuite. Quelques données demandent des droits admin. |
 | 3 | Menu Bar | en cours | Pas d'API publique pour gérer les icônes des autres apps : le module règle les interrupteurs par app de macOS 27, par un outil signé Developer ID. À revérifier à chaque version de macOS. |
 | 4 | Screenshot | en cours | Le plus gros chantier, et le plus personnel. Réutilise la sélection de zone et ScreenCaptureKit déjà présents. |
-| 5 | Partage | en cours | Module existant, repris pour Meet et Teams sur macOS 27 : sortie visible (la « scène »), puis choix des apps partagées. |
+| 5 | Partage | en cours | Module existant, repris pour Meet et Teams sur macOS 27 : sortie visible (la « scène »), choix des apps partagées, puis partage des apps suivies au focus. |
 
 ---
 
@@ -320,7 +320,7 @@ Questions ouvertes :
 **Besoin** (10 décembre 2026) : partager dans Meet et Teams plusieurs apps choisies, sans
 le reste du bureau, depuis un écran de 34 pouces trop chargé pour être partagé entier.
 
-Découpage en 2 lots :
+Découpage en 3 lots :
 1. Scène visible et ressources : écrit, à essayer à l'écran. La sortie devient une fenêtre
    normale et visible, « Multitool — Scène », que Meet, Teams et Zoom choisissent dans le
    sélecteur de macOS. Elle se gare au bord de l'écran ou revient devant. La zone se trace
@@ -331,6 +331,11 @@ Découpage en 2 lots :
    noir, et l'image entière en noir si aucune n'a de fenêtre. Éteint, toute la zone est
    partagée, comme au lot 1. Cocher, décocher, lancer ou quitter une app cochée change
    l'image sans couper le partage.
+3. Apps suivies au focus : écrit, à essayer à l'écran. « Partager des apps » ouvre une
+   fenêtre de choix en tuiles. La scène, de taille fixe en 16:9, montre la fenêtre active
+   parmi les apps choisies, où qu'elle soit, centrée sur fond noir. Une app non choisie
+   passée devant ne change rien. Une fenêtre montrée fermée ou une app quittée fait passer
+   à la fenêtre la plus en avant des apps choisies, ou au noir.
 
 Décisions du lot 1 (11 décembre 2026) :
 - Abandon de la fenêtre invisible : le sélecteur de macOS 27 ne permet pas de la choisir.
@@ -358,5 +363,20 @@ Décisions du lot 2 (11 décembre 2026) :
 - Une app cochée lancée pendant le partage n'est listée par ScreenCaptureKit qu'une fois
   sa première fenêtre ouverte : le filtre est relu chaque seconde, 15 secondes au plus.
 
+Décisions du lot 3 (11 décembre 2026) :
+- Une fenêtre seule se capture par `SCContentFilter(desktopIndependentWindow:)` et se
+  change par `updateContentFilter` sans couper le flux, en 250 à 300 ms entre la demande
+  et le filtre posé. Vérifié sur macOS 27.2.
+- `scalesToFit` et `preservesAspectRatio` ajustent la fenêtre sans déformation mais la
+  placent en haut à gauche de l'image : la scène et les aperçus n'en montrent que la
+  partie occupée, centrée, d'après le `contentRect` de chaque image.
+- Seule une fenêtre d'une app choisie entre dans le filtre. Sans fenêtre à montrer,
+  l'image est noire, jamais l'écran.
+- L'app de la fenêtre montrée qui quitte arrête le flux (erreur -3815) : un nouveau flux
+  repart dans la même scène, sur la fenêtre la plus en avant des apps choisies ou le noir.
+  Une fenêtre fermée n'arrête pas le flux : une vérification toutes les 0,5 s la remplace.
+- Décision n° 1645 : le focus sur une app non choisie ne change pas l'image.
+
 Cadrage détaillé du lot 1, mesures comprises : [docs/regionshare-lot1-brief.md](regionshare-lot1-brief.md).
 Cadrage du lot 2 : [docs/regionshare-lot2-brief.md](regionshare-lot2-brief.md).
+Cadrage du lot 3 : [docs/regionshare-lot3-brief.md](regionshare-lot3-brief.md).

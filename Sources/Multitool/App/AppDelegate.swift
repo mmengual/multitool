@@ -119,6 +119,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (retour.png), on without any app (noir.png), and without the pattern
         // (noir-sans-mire.png). Stops. No rest measure. The updates, the filters posted and
         // the images received around each change are written to the log.
+        // With `--share-focus <bundle id,...> [--share-images <folder>]`: a share of these
+        // apps followed by focus, without the picker. Writes the image of the starting
+        // window to <folder>/depart.png, has the frontmost window of another app of the
+        // list posted through the tracker's path, without activating it, writes
+        // <folder>/changement.png, then asks for a window of an app outside the list,
+        // which must be refused. The stream's state, the images received and the delay of
+        // each change are written to the log. Stops.
         if args.contains("--share-demo") {
             let seconds = args.firstIndex(of: "--share-seconds")
                 .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 10
@@ -142,8 +149,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
                 .map { URL(fileURLWithPath: $0, isDirectory: true) }
                 ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            let focusApps = args.firstIndex(of: "--share-focus")
+                .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                .map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
             Task {
-                if let apps {
+                if let focusApps {
+                    let closeTest = args.firstIndex(of: "--share-close-test")
+                        .flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                        .map { $0.split(separator: ",").map { URL(fileURLWithPath: String($0)) } } ?? []
+                    await ShareDemo.runFocus(focusApps, screenIndex: screen, fps: max(1, fps),
+                                             maxHeight: max(0, maxHeight), folder: images, closeTest: closeTest)
+                } else if let apps {
                     await ShareDemo.runApps(apps, region: region, screenIndex: screen, fps: max(1, fps),
                                             maxHeight: max(0, maxHeight), folder: images)
                 } else {
@@ -731,6 +747,316 @@ enum ShareDemo {
             share.demoDropPattern()
         }
         await share.stop()
+    }
+
+    /// `--share-focus`: a share of `apps` followed by focus. The starting window, then the
+    /// frontmost window of another app of the list posted through `requestFocus`, without
+    /// activating that app, then a window of an app outside the list, which must be
+    /// refused. Then the tracker's handlers, called as `NSWorkspace` would: a chosen app
+    /// activated, an app outside the list activated. With `closeTest`, test apps of 2
+    /// windows are launched without activation and added to the list: the wide window of
+    /// the 1st is shown, closed, then the app quits. A 2nd test app shown then quits less
+    /// than 5 s later. After the stop, a late signal of the stopped tracker. The images,
+    /// as the scene shows them, go to `folder` as PNG.
+    static func runFocus(_ apps: [String], screenIndex: Int, fps: Int, maxHeight: Int, folder: URL,
+                         closeTest: [URL]) async {
+        guard CGPreflightScreenCaptureAccess() else {
+            Log.app.error("share demo: Screen Recording permission missing")
+            return
+        }
+        guard NSScreen.screens.indices.contains(screenIndex) else {
+            Log.app.error("share demo: no screen \(screenIndex)")
+            return
+        }
+        let screen = NSScreen.screens[screenIndex]
+        let testApps = closeTest.compactMap { Bundle(url: $0)?.bundleIdentifier }
+        let testApp = testApps.first
+        let chosen = Set(apps + testApps)
+        // The picker drawn off screen, `apps` checked: no window, no activation.
+        let pickerApps = RegionShareApps.withWindows()
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let renderer = ImageRenderer(content: AppPickerView(model: AppPickerModel(apps: pickerApps, checked: chosen),
+                                                            onCancel: {}, onShare: { _ in }, scrolls: false))
+        renderer.scale = 2
+        if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? png.write(to: folder.appendingPathComponent("choix-des-apps.png"))
+            Log.app.notice("share demo: focus: picker drawn, \(pickerApps.count) apps, \(Int(image.size.width))×\(Int(image.size.height)) points")
+        }
+        for app in apps {
+            Log.app.notice("share demo: focus: frontmost window of \(app, privacy: .public): \(describe(RegionShareController.frontmostWindow(of: [app])), privacy: .public)")
+        }
+        let share = RegionShareController.shared
+        let latest = LatestFrame()
+        let subscription = share.framePublisher.sink { buffer in
+            MainActor.assumeIsolated { latest.buffer = buffer }
+        }
+        defer { subscription.cancel() }
+        await share.startFocusDemo(apps: chosen, screen: screen, fps: fps, maxHeight: maxHeight)
+        guard case .sharing = share.state else {
+            Log.app.error("share demo: share not started: \(String(describing: share.state), privacy: .public)")
+            return
+        }
+        let started = share.demoFocusShown
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        Log.app.notice("share demo: focus: starting window: \(frameInfo(latest.buffer), privacy: .public)")
+        await writeScene(share, to: folder.appendingPathComponent("depart.png"), step: "starting window")
+        let size = share.demoCounts.imageSize
+        Log.app.notice("""
+            share demo: focus: start on \(share.demoFocusLog, privacy: .public), \
+            \(describe(started), privacy: .public), \(share.demoCounts.received) images received in 2 s, \
+            image \(Int(size.width))×\(Int(size.height)) px, \(share.demoSettings, privacy: .public)
+            """)
+
+        // Through the tracker's path: the request, its grouping, the gate, the update.
+        func change(_ name: String, file: String?, _ target: RegionShareController.FocusTarget) async {
+            await step(name, file: file) { share.requestFocus(target) }
+        }
+        // `trigger` leads to a focus update: a request, a tracker signal, a window closed.
+        func step(_ name: String, file: String?, _ trigger: () -> Void) async {
+            let passes = share.demoFocusPasses
+            let posted = share.demoFocusPosted
+            let stream = share.demoStream
+            let before = share.demoCounts.received
+            let restarts = share.demoFocusRestarts
+            var states = Set<String>()
+            let asked = Date()
+            trigger()
+            let deadline = asked.addingTimeInterval(3)
+            while share.demoFocusPasses == passes, share.demoFocusRestarts == restarts, Date() < deadline {
+                states.insert(String(describing: share.state))
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let ended = Date().timeIntervalSince(asked) * 1000
+            let afterUpdate = share.demoCounts.received
+            // Only the frames of the new filter.
+            latest.buffer = nil
+            let updateEnd = Date()
+            var firstFrame: Double?
+            while Date().timeIntervalSince(updateEnd) < 1.5 {
+                states.insert(String(describing: share.state))
+                if firstFrame == nil, share.demoCounts.received > afterUpdate {
+                    firstFrame = Date().timeIntervalSince(updateEnd) * 1000
+                }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            if let file {
+                Log.app.notice("share demo: focus: \(name, privacy: .public): \(frameInfo(latest.buffer), privacy: .public)")
+                await writeScene(share, to: folder.appendingPathComponent(file), step: name)
+            }
+            let didPost = share.demoFocusPosted > posted
+            let delays = didPost
+                ? String(format: "request to filter posted %.0f ms (content read %.0f ms, updateContentFilter %.0f ms)",
+                         (share.demoFocusDelay ?? 0) * 1000, (share.demoFocusReadDelay ?? 0) * 1000,
+                         (share.demoFocusCallDelay ?? 0) * 1000)
+                : "nothing posted"
+            let first = firstFrame.map { String(format: "first image %.0f ms after the update", $0) } ?? "no image after the update"
+            Log.app.notice("""
+                share demo: focus: \(name, privacy: .public): \(share.demoFocusLog, privacy: .public), \
+                \(share.demoFocusPasses - passes) update(s), \(share.demoFocusPosted - posted) window(s) posted, \
+                update ended \(ended, format: .fixed(precision: 0)) ms after the request, \(delays, privacy: .public), \
+                states \(states.sorted().joined(separator: "/"), privacy: .public), \
+                same stream \(share.demoStream != nil && share.demoStream == stream), \
+                \(share.demoFocusRestarts - restarts) stream restart(s)\
+                \(share.demoFocusRestarts > restarts ? String(format: " in %.0f ms", (share.demoFocusRestartDelay ?? 0) * 1000) : "", privacy: .public), \
+                \(afterUpdate - before) images received during the update (counted again after a restart), \
+                \(share.demoCounts.received - afterUpdate) in the 1.5 s after, \(first, privacy: .public), \
+                shown \(describe(share.demoFocusShown), privacy: .public)
+                """)
+        }
+
+        // Another app of the list, without activating it: its frontmost window.
+        let shownApp = started.flatMap(ownerBundleID)
+        let other = apps.first(where: { $0 != shownApp && RegionShareController.frontmostWindow(of: [$0]) != nil })
+        let target = other.flatMap { RegionShareController.frontmostWindow(of: [$0]) }
+        if let other, let target {
+            await change("window of \(other)", file: "changement.png", .window(target))
+        } else {
+            Log.app.notice("share demo: focus: no window of another app of the list, no change")
+        }
+
+        // Outside the list: the gate refuses it, the window shown stays.
+        let others = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).subtracting(chosen)
+        let outsideApp = NSWorkspace.shared.runningApplications.first {
+            $0.bundleIdentifier.map(others.contains) == true && $0.processIdentifier != getpid()
+                && RegionShareController.frontmostWindow(of: [$0.bundleIdentifier!]) != nil
+        }
+        if let outside = RegionShareController.frontmostWindow(of: others) {
+            let shown = share.demoFocusShown
+            await change("window outside the list, \(describe(outside))", file: nil, .window(outside))
+            Log.app.notice("share demo: focus: window outside the list \(share.demoFocusShown == shown ? "refused, image kept" : "POSTED", privacy: .public)")
+        }
+
+        // The tracker's handlers, as NSWorkspace calls them, without activating anything.
+        if let tracker = share.demoTracker {
+            if let started, let pid = ownerPID(started), let app = NSRunningApplication(processIdentifier: pid) {
+                await step("tracker: chosen app \(app.bundleIdentifier ?? "?") activated", file: nil) {
+                    tracker.demoActivated(app)
+                }
+                Log.app.notice("share demo: focus: tracker observes pid \(tracker.observedPID.map { "\($0)" } ?? "none", privacy: .public), AX observers \(FocusTracker.liveAXObservers)")
+            }
+            if let outsideApp {
+                let shown = share.demoFocusShown
+                let passes = share.demoFocusPasses
+                tracker.demoActivated(outsideApp)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                Log.app.notice("""
+                    share demo: focus: tracker: app outside the list \(outsideApp.bundleIdentifier ?? "?", privacy: .public) activated: \
+                    \(share.demoFocusPasses - passes) update(s), image \(share.demoFocusShown == shown ? "kept" : "CHANGED", privacy: .public), \
+                    shown \(describe(share.demoFocusShown), privacy: .public), \
+                    tracker observes \(tracker.observedPID.map { "pid \($0)" } ?? "nothing", privacy: .public), AX observers \(FocusTracker.liveAXObservers)
+                    """)
+            }
+        }
+
+        // Back and forth between the 2 windows: the spread of the delay.
+        if let first = started, let target {
+            var delays: [String] = []
+            for i in 0..<4 {
+                let posted = share.demoFocusPosted
+                share.requestFocus(.window(i % 2 == 0 ? first : target))
+                let deadline = Date().addingTimeInterval(3)
+                while share.demoFocusPosted == posted, Date() < deadline {
+                    try? await Task.sleep(nanoseconds: 10_000_000)
+                }
+                delays.append(share.demoFocusPosted > posted
+                    ? String(format: "%.0f (read %.0f, update %.0f)", (share.demoFocusDelay ?? 0) * 1000,
+                             (share.demoFocusReadDelay ?? 0) * 1000, (share.demoFocusCallDelay ?? 0) * 1000)
+                    : "not posted")
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            Log.app.notice("""
+                share demo: focus: back and forth done, delays in ms \(delays.joined(separator: ", "), privacy: .public), \
+                state \(String(describing: share.state), privacy: .public)
+                """)
+        }
+
+        // A window shown that closes, then its app that quits: the share goes on.
+        if let testApp {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = false
+            for url in closeTest {
+                _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            }
+            var wide: CGWindowID?
+            for _ in 0..<50 where wide == nil {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                wide = RegionShareController.frontmostWindow(of: [testApp])
+            }
+            if let wide {
+                Log.app.notice("share demo: focus: test app launched, frontmost window \(describe(wide), privacy: .public), active app \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?", privacy: .public)")
+                await change("wide window of the test app", file: "fenetre-large.png", .window(wide))
+                let center = DistributedNotificationCenter.default()
+                await step("window shown closed", file: "apres-fermeture.png") {
+                    center.postNotificationName(.init("\(testApp).close1"), object: nil, deliverImmediately: true)
+                }
+                Log.app.notice("share demo: focus: closed window \(wide) still listed by the window server: \(RegionShareController.demoWindowListed(wide))")
+                // The test app's other window shown, if another app came in front.
+                if let second = RegionShareController.frontmostWindow(of: [testApp]), share.demoFocusShown != second {
+                    await change("2nd window of the test app", file: nil, .window(second))
+                }
+                await step("app of the window shown quit", file: "apres-quitter.png") {
+                    center.postNotificationName(.init("\(testApp).quit"), object: nil, deliverImmediately: true)
+                }
+                // Waits for the watch: the test app's window may have been shown or not.
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                Log.app.notice("share demo: focus: after the test, state \(String(describing: share.state), privacy: .public), shown \(describe(share.demoFocusShown), privacy: .public)")
+                // A 2nd test app, now shown, quits less than 5 s after the 1st: the share goes on.
+                if let other = testApps.dropFirst().first(where: { app in
+                    share.demoFocusShown.flatMap(ownerBundleID) == app
+                }) {
+                    await step("2nd test app quit, less than 5 s after the 1st", file: "apres-quitter-2.png") {
+                        center.postNotificationName(.init("\(other).quit"), object: nil, deliverImmediately: true)
+                    }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    Log.app.notice("share demo: focus: after the 2nd quit, state \(String(describing: share.state), privacy: .public), shown \(describe(share.demoFocusShown), privacy: .public)")
+                }
+            } else {
+                Log.app.error("share demo: focus: test app without a window")
+            }
+        }
+
+        let tracker = share.demoTracker
+        await share.stop()
+        Log.app.notice("""
+            share demo: focus: stopped, state \(String(describing: share.state), privacy: .public), \
+            trackers alive \(FocusTracker.live), AX observers \(FocusTracker.liveAXObservers)
+            """)
+        // A late signal of the stopped tracker reaches nothing.
+        if let tracker, let started, let pid = ownerPID(started), let app = NSRunningApplication(processIdentifier: pid) {
+            let passes = share.demoFocusPasses
+            tracker.demoActivated(app)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            Log.app.notice("""
+                share demo: focus: late signal after the stop: \(share.demoFocusPasses - passes) update(s), \
+                state \(String(describing: share.state), privacy: .public), AX observers \(FocusTracker.liveAXObservers)
+                """)
+        }
+    }
+
+    private static func ownerPID(_ window: CGWindowID) -> pid_t? {
+        guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[CFString: Any]])?.first
+        else { return nil }
+        return info[kCGWindowOwnerPID] as? pid_t
+    }
+
+    /// The scene as ScreenCaptureKit captures it for a visio app, its title bar cut off:
+    /// what the participants see.
+    private static func writeScene(_ share: RegionShareController, to url: URL, step: String) async {
+        do {
+            guard let number = share.sceneWindowNumber else { throw CocoaError(.fileWriteUnknown) }
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard let window = content.windows.first(where: { $0.windowID == CGWindowID(number) }) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            let scale = share.demoSceneScale
+            let image = share.demoCounts.imageSize
+            let config = SCStreamConfiguration()
+            config.width = Int((window.frame.width * scale).rounded())
+            config.height = Int((window.frame.height * scale).rounded())
+            config.showsCursor = false
+            let shot = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window),
+                                                                  configuration: config)
+            // The content is the bottom of the window, 1 point per image pixel.
+            let contentHeight = min(CGFloat(shot.height), image.height)
+            guard let cropped = shot.cropping(to: CGRect(x: 0, y: CGFloat(shot.height) - contentHeight,
+                                                         width: CGFloat(shot.width), height: contentHeight))
+            else { throw CocoaError(.fileWriteUnknown) }
+            let rep = NSBitmapImageRep(cgImage: cropped)
+            guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try png.write(to: url)
+            Log.app.notice("share demo: \(step, privacy: .public): scene \(rep.pixelsWide)×\(rep.pixelsHigh) px written to \(url.path, privacy: .public)")
+        } catch {
+            Log.app.error("share demo: \(step, privacy: .public): scene not captured: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Where ScreenCaptureKit put the window in the image, as the frame says.
+    private static func frameInfo(_ buffer: CMSampleBuffer?) -> String {
+        guard let buffer,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let info = attachments.first else { return "no frame info" }
+        let rect = (info[.contentRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        return "frame content rect \(rect.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))×\(Int($0.height))" } ?? "?"), "
+            + "content scale \(info[.contentScale] as? Double ?? -1), scale factor \(info[.scaleFactor] as? Double ?? -1)"
+    }
+
+    private static func ownerBundleID(_ window: CGWindowID) -> String? {
+        guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[CFString: Any]])?.first,
+              let pid = info[kCGWindowOwnerPID] as? pid_t else { return nil }
+        return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+    }
+
+    /// A window as the window server lists it: number, app and size in points.
+    private static func describe(_ window: CGWindowID?) -> String {
+        guard let window else { return "none" }
+        guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[CFString: Any]])?.first
+        else { return "window \(window), not listed" }
+        let bounds = (info[kCGWindowBounds] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
+        return "window \(window) of \(info[kCGWindowOwnerName] as? String ?? "?"), "
+            + "\(Int(bounds.minX)),\(Int(bounds.minY)) \(Int(bounds.width))×\(Int(bounds.height)) points"
     }
 
     @MainActor

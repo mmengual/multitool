@@ -58,19 +58,33 @@ struct PopoverView: View {
                     if case .sharing = share.state {
                         RegionShareSceneButton(compact: true)
                     }
-                    RegionShareButton(compact: true)
+                    // Idle, the 2 start buttons take the line below: the row is too narrow.
+                    if !shareIdle {
+                        RegionShareButton(compact: true)
+                    }
                 }
-                HStack(spacing: Orbe.Densite.ecart) {
-                    // Under the row's text, past its icon.
-                    Color.clear.frame(width: 20, height: 1)
-                    Text(shareAppsSummary).orbe(.texteS, Orbe.texte2)
-                    Spacer(minLength: Orbe.Space.s3)
-                    Button("Choisir les apps") { openSettings(.regionShare) }
-                        .buttonStyle(OrbeButtonStyle(variante: .discret, compact: true))
+                if shareIdle {
+                    HStack(spacing: Orbe.Space.s3) {
+                        Spacer(minLength: 0)
+                        RegionShareStartButtons(compact: true)
+                    }
+                    .padding(.bottom, Orbe.Space.s3)
                 }
-                .padding(.bottom, Orbe.Space.s3)
+                // The checked apps of the zone share: not shown during a share of apps.
+                if !share.isFocusShare {
+                    HStack(spacing: Orbe.Densite.ecart) {
+                        // Under the row's text, past its icon.
+                        Color.clear.frame(width: 20, height: 1)
+                        Text(shareAppsSummary).orbe(.texteS, Orbe.texte2)
+                        Spacer(minLength: Orbe.Space.s3)
+                        Button("Choisir les apps") { openSettings(.regionShare) }
+                            .buttonStyle(OrbeButtonStyle(variante: .discret, compact: true))
+                    }
+                    .padding(.bottom, Orbe.Space.s3)
+                }
                 if case .sharing = share.state {
-                    SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher())
+                    SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher(),
+                                            centersContent: share.isFocusShare)
                         .frame(height: 140)
                         .clipShape(RoundedRectangle(cornerRadius: Orbe.Rayon.m))
                         .padding(.bottom, Orbe.Space.s4)
@@ -156,6 +170,13 @@ struct PopoverView: View {
     private var chatterStatus: String {
         guard settings.enabled else { return "Désactivé" }
         return "Seuil \(settings.thresholdMs) ms · \(compte(chatter.totalDropped, "blocage"))"
+    }
+
+    private var shareIdle: Bool {
+        switch share.state {
+        case .idle, .error: return true
+        default: return false
+        }
     }
 
     /// During a share, what the posted filter shows. Otherwise, the choice in the settings.

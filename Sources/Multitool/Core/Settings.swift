@@ -162,6 +162,11 @@ final class Settings: ObservableObject {
     @Published var regionShareApps: [String] = [] {
         didSet { defaults.set(regionShareApps, forKey: "regionShare.apps") }
     }
+    /// Bundle IDs of the apps chosen the last time « Partager des apps » was used: checked
+    /// again when the picker opens.
+    @Published var regionShareFocusApps: [String] = [] {
+        didSet { defaults.set(regionShareFocusApps, forKey: "regionShare.focusApps") }
+    }
 
     static let regionShareFPSChoices = [15, 30]
     static let regionShareMaxHeightChoices = [1080, 1440, 0]
@@ -257,18 +262,24 @@ final class Settings: ObservableObject {
                 Log.app.error("settings: regionShare.appsOnly rejected, not a Bool")
             }
         }
-        if let stored = defaults.object(forKey: "regionShare.apps") {
-            if let v = stored as? [String] {
-                var seen = Set<String>()
-                let kept = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && seen.insert($0).inserted }
-                if kept.count != v.count {
-                    Log.app.notice("settings: regionShare.apps: \(v.count - kept.count) empty or duplicate value(s) rejected")
-                }
-                regionShareApps = kept
-            } else {
-                Log.app.error("settings: regionShare.apps rejected, not a list of strings")
-            }
+        if let v = Self.bundleIDList(defaults, forKey: "regionShare.apps") { regionShareApps = v }
+        if let v = Self.bundleIDList(defaults, forKey: "regionShare.focusApps") { regionShareFocusApps = v }
+    }
+
+    /// A stored list of bundle IDs, empty strings and duplicates removed, each rejection
+    /// written to the log. nil when absent or not a list of strings.
+    private static func bundleIDList(_ defaults: UserDefaults, forKey key: String) -> [String]? {
+        guard let stored = defaults.object(forKey: key) else { return nil }
+        guard let v = stored as? [String] else {
+            Log.app.error("settings: \(key, privacy: .public) rejected, not a list of strings")
+            return nil
         }
+        var seen = Set<String>()
+        let kept = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && seen.insert($0).inserted }
+        if kept.count != v.count {
+            Log.app.notice("settings: \(key, privacy: .public): \(v.count - kept.count) empty or duplicate value(s) rejected")
+        }
+        return kept
     }
 
     private func saveCodable<T: Encodable>(_ value: T, forKey key: String) {

@@ -14,7 +14,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Chatter Blocker | en place | Filtre les doubles frappes d'un switch mécanique défectueux (seuil par touche, en ms). Se met en pause quand un jeu est au premier plan. |
 | Window Mover | en place | Déplace ou redimensionne n'importe quelle fenêtre en maintenant des modificateurs et en glissant à la souris. |
 | Inversion ⌘ / ⌥ | en place | Inverse Commande et Option clavier par clavier, en pilotant le réglage Touches de modification de macOS. |
-| Partage de zone | en place | Diffuse une zone de l'écran dans la fenêtre « Multitool — Scène », que Meet, Teams ou Zoom partagent comme une fenêtre. La zone peut être limitée aux fenêtres des apps cochées. |
+| Partage | en place | Diffuse dans la fenêtre « Multitool — Scène », que Meet, Teams ou Zoom partagent comme une fenêtre, soit la fenêtre active parmi des apps choisies, soit une zone de l'écran. La zone peut être limitée aux fenêtres des apps cochées. |
 | Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
 | Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte), enregistrement animé d'une zone, lu en boucle dans la galerie, monté (rognures, passages retirés, vitesse) sans toucher à l'original et exporté en MP4 ou en GIF. Module désactivé par défaut. |
@@ -76,10 +76,23 @@ L'app est signée avec le certificat Apple Development du poste : cette identit�
 garde l'autorisation Accessibilité d'une version à l'autre.
 
 Au premier lancement, accorder la permission **Accessibilité** (Réglages Système →
-Confidentialité et sécurité → Accessibilité). Le partage de zone demande aussi
+Confidentialité et sécurité → Accessibilité). Le partage demande aussi
 **Enregistrement de l'écran**. La page Autorisations des réglages montre l'état des deux.
 
-Partage de zone : « Choisir une zone » ouvre le tracé sur l'écran sous le pointeur, et
+Partage d'apps : « Partager des apps » ouvre une fenêtre de choix, une tuile par app qui
+a une fenêtre. Un clic coche ou décoche, les apps cochées la dernière fois sont précochées,
+↩ partage et esc annule. La scène, de taille fixe en 16:9 (1920 × 1080 pour une hauteur
+maximale de 1080 px, 2560 × 1440 sinon), montre la fenêtre active de l'une des apps
+choisies, où qu'elle soit à l'écran, entière, centrée et sans déformation sur fond noir.
+Quand une app non choisie passe devant, la scène garde la dernière fenêtre, en direct. La
+fenêtre montrée se ferme ou son app quitte : la scène passe à la fenêtre la plus en avant
+des apps choisies, ou au noir, sans arrêter le partage. Les menus déroulants et les
+info-bulles n'apparaissent pas. Sans la permission Accessibilité, l'image suit le passage
+d'une app à l'autre, pas d'une fenêtre à l'autre dans la même app. Pendant le partage, le
+volet et le popover nomment l'app montrée (« Firefox, parmi 3 apps »). Changer les apps
+choisies demande d'arrêter puis de repartager.
+
+Partage de zone : « Partager une zone » ouvre le tracé sur l'écran sous le pointeur, et
 c'est cet écran qui est capturé. La zone s'affiche dans la fenêtre « Multitool — Scène ».
 Dans Meet, Teams ou Zoom, partager une fenêtre puis cliquer cette fenêtre dans le
 sélecteur de macOS. « Garer la scène » la range au bord de l'écran avec 60 points
@@ -133,6 +146,20 @@ Options de développement, à passer au binaire
   indiqué (le dossier temporaire par défaut). Les mises à jour, les filtres posés et les
   images reçues autour de chaque changement vont au journal. Le choix des apps ne passe
   pas par les réglages ;
+- `--share-demo --share-focus <bundle id,...> [--share-images <dossier>] [--share-close-test <app>[,<app>]]`
+  dessine la fenêtre de choix hors écran, ces apps cochées (`choix-des-apps.png`), puis
+  partage ces apps sans passer par elle ni par les réglages. Écrit l'image de la scène,
+  telle qu'une app de visio la capture, sur la fenêtre de départ (`depart.png`), puis sur
+  la fenêtre d'une 2e app de la liste posée par le chemin du suivi, sans activer cette app
+  (`changement.png`). Demande ensuite une fenêtre d'une app hors liste, qui doit être
+  refusée, appelle le suivi comme le ferait macOS pour une app choisie puis pour une app
+  hors liste activées, et fait 4 allers-retours entre les 2 fenêtres. Avec
+  `--share-close-test`, lance sans l'activer l'app d'essai indiquée (2 fenêtres, fermées
+  sur notification distribuée), l'ajoute à la liste, montre sa fenêtre large
+  (`fenetre-large.png`), la ferme (`apres-fermeture.png`), puis quitte l'app
+  (`apres-quitter.png`). Une 2e app d'essai, montrée ensuite, quitte moins de 5 s après
+  (`apres-quitter-2.png`). Après l'arrêt, envoie un signal tardif du suivi arrêté. L'état du
+  flux, les délais et les images reçues autour de chaque changement vont au journal ;
 - `--update-in-background` cherche une mise à jour sans fenêtre et l'installe à la fermeture.
 
 Commandes traitées sans démarrer l'app (pas d'icône, pas de fenêtre) :

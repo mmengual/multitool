@@ -62,10 +62,13 @@ struct RegionSharePane: View {
     @ObservedObject private var share = RegionShareController.shared
     @ObservedObject private var settings = Settings.shared
     @State private var screenRecording = Permissions.screenRecording
+    @State private var accessibility = Permissions.accessibility
     /// Read at the opening and at each app launched or quit, not continuously.
     @State private var apps: [RegionShareApp] = []
 
-    private static let appsNote = "Interrupteur allumé : seules les fenêtres des apps cochées apparaissent, à leur place, le reste de la zone en noir. Une app non cochée passée devant n'apparaît pas. Sans app cochée qui ait une fenêtre, l'image est noire. Éteint : toute la zone est partagée, la liste reste retenue. Multitool n'apparaît jamais. Une web app installée depuis Chrome (Meet, par exemple) a sa propre ligne, distincte de Chrome. Un changement s'applique au partage en cours."
+    private static let shareNote = "« Partager des apps » : cochez des apps, la scène « \(ShareWindowController.title) » montre la fenêtre active de l'une d'elles, où qu'elle soit à l'écran. Quand une autre app passe devant, la scène garde la dernière fenêtre, en direct. Les menus déroulants et les info-bulles n'apparaissent pas dans ce mode. « Partager une zone » : tracez une zone sur l'écran sous le pointeur, Multitool la diffuse dans la scène. Dans Meet, Teams ou Zoom, partagez une fenêtre puis cliquez « \(ShareWindowController.title) ». Garée au bord de l'écran, la scène reste partagée."
+
+    private static let appsNote = "Pour le partage d'une zone. Interrupteur allumé : seules les fenêtres des apps cochées apparaissent, à leur place, le reste de la zone en noir. Une app non cochée passée devant n'apparaît pas. Sans app cochée qui ait une fenêtre, l'image est noire. Éteint : toute la zone est partagée, la liste reste retenue. Multitool n'apparaît jamais. Une web app installée depuis Chrome (Meet, par exemple) a sa propre ligne, distincte de Chrome. Un changement s'applique au partage en cours."
 
     private var isSharing: Bool {
         if case .sharing = share.state { return true }
@@ -74,9 +77,8 @@ struct RegionSharePane: View {
 
     var body: some View {
         PaneForm {
-            OrbeSection(title: "Partage",
-                        note: "Tracez une zone sur l'écran sous le pointeur : Multitool la diffuse dans la fenêtre « \(ShareWindowController.title) ». Dans Meet, Teams ou Zoom, partagez une fenêtre puis cliquez « \(ShareWindowController.title) ». Garée au bord de l'écran, la scène reste partagée.") {
-                OrbeRow(title: "Zone partagée") {
+            OrbeSection(title: "Partage", note: Self.shareNote) {
+                OrbeRow(title: share.isFocusShare ? "Apps partagées" : share.source == nil ? "État" : "Zone partagée") {
                     OrbeBadge(ton: RegionShareStatus.ton(share), text: RegionShareStatus.text(share))
                     RegionShareButton()
                 }
@@ -86,7 +88,8 @@ struct RegionSharePane: View {
                         RegionShareSceneButton()
                     }
                     OrbeFilet(inset: 0)
-                    SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher())
+                    SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher(),
+                                            centersContent: share.isFocusShare)
                         .frame(height: 220)
                         .clipShape(RoundedRectangle(cornerRadius: Orbe.Rayon.m))
                         .padding(Orbe.Space.s4)
@@ -146,9 +149,23 @@ struct RegionSharePane: View {
                             .buttonStyle(.orbePlein)
                     }
                 }
+                OrbeFilet()
+                OrbeRow(title: "Accessibilité",
+                        detail: accessibility ? "« Partager des apps » suit aussi le passage d'une fenêtre à l'autre dans la même app"
+                            : "Sans elle, « Partager des apps » suit le passage d'une app à l'autre, pas d'une fenêtre à l'autre dans la même app") {
+                    OrbeBadge(ton: accessibility ? .hausse : .alerte,
+                              text: accessibility ? "Autorisé" : "Non autorisé")
+                    if !accessibility {
+                        Button("Autoriser", action: Permissions.openAccessibilitySettings)
+                            .buttonStyle(.orbePlein)
+                    }
+                }
             }
         }
-        .refreshEverySecond { screenRecording = Permissions.screenRecording }
+        .refreshEverySecond {
+            screenRecording = Permissions.screenRecording
+            accessibility = Permissions.accessibility
+        }
         .onAppear { apps = RegionShareApps.withWindows() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
             apps = RegionShareApps.withWindows()
@@ -265,8 +282,7 @@ struct RegionShareButton: View {
     var body: some View {
         switch share.state {
         case .idle, .error:
-            Button("Choisir une zone") { share.startSelection() }
-                .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+            RegionShareStartButtons(compact: compact)
         case .selecting:
             Button("Annuler") { share.cancelSelection() }
                 .buttonStyle(OrbeButtonStyle(variante: .discret, compact: compact))
@@ -279,6 +295,19 @@ struct RegionShareButton: View {
     }
 }
 
+/// The 2 ways to start a share. Used by the pane and the popover.
+struct RegionShareStartButtons: View {
+    @ObservedObject private var share = RegionShareController.shared
+    var compact = false
+
+    var body: some View {
+        Button("Partager des apps") { AppPicker.shared.show() }
+            .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+        Button("Partager une zone") { share.startSelection() }
+            .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+    }
+}
+
 enum RegionShareStatus {
     @MainActor
     static func text(_ share: RegionShareController) -> String {
@@ -287,6 +316,9 @@ enum RegionShareStatus {
         case .selecting: return "Tracez un rectangle, esc pour annuler"
         case .starting: return "Démarrage de la capture"
         case .sharing:
+            if case .focus(let apps) = share.source {
+                return (share.focusShownApp ?? "Image noire") + ", parmi " + compte(apps.count, "app")
+            }
             if let r = share.currentRegion { return "\(Int(r.width)) × \(Int(r.height)) en cours" }
             return "En cours"
         case .error(let message): return message

@@ -1,6 +1,7 @@
 import AppKit
 import CoreMedia
 import CoreVideo
+import ScreenCaptureKit
 
 /// The scene: the window Meet, Teams and Zoom share, picked in macOS's window picker.
 /// Tests on macOS 27.2 (`probes/share-probe`): an invisible window can't be picked,
@@ -23,16 +24,20 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
     private var imagePixels = CGSize.zero
     /// The screen of the shared region: the scene is centered on it and parked at its edges.
     private var home: NSScreen?
+    /// Focus share: ScreenCaptureKit puts the window at the top left of the image, the
+    /// scene shows that part only, centered on its black background.
+    private var centersContent = false
     var onClose: (() -> Void)?
 
     /// `--share-demo`: images posted on the layer, and the size of the last one.
     private(set) var posted = 0
     private(set) var lastImageSize = CGSize.zero
 
-    /// Opens the scene in front, centered on `screen`.
-    func show(imagePixels: CGSize, on screen: NSScreen) {
+    /// Opens the scene in front, centered on `screen`. `centersContent`: focus share.
+    func show(imagePixels: CGSize, on screen: NSScreen, centersContent: Bool = false) {
         close()
         self.imagePixels = imagePixels
+        self.centersContent = centersContent
         home = screen
         let size = contentSize(scale: screen.backingScaleFactor)
 
@@ -113,6 +118,14 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.contents = surface
+        if centersContent {
+            // The content touches 2 opposite edges of the image: `resizeAspect` centers
+            // it without scaling it again.
+            layer.contentsRect = Self.contentPixels(of: buffer).map {
+                Self.unitRect($0, in: CGSize(width: CVPixelBufferGetWidth(pixelBuffer),
+                                             height: CVPixelBufferGetHeight(pixelBuffer)))
+            } ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        }
         CATransaction.commit()
         shownBuffer = buffer
         posted += 1
@@ -140,6 +153,32 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         contentLayer = nil
         shownBuffer = nil
         home = nil
+        centersContent = false
+    }
+
+    /// Where ScreenCaptureKit put the content in the frame, in pixels from the top left
+    /// corner, within the frame. The frame info gives it in points: measured on macOS 27.2,
+    /// a window of a Retina screen gives 860 × 540 with a scale factor of 2 for 1720 × 1080
+    /// pixels of content. nil without that information.
+    nonisolated static func contentPixels(of buffer: CMSampleBuffer) -> CGRect? {
+        guard let pixels = CMSampleBufferGetImageBuffer(buffer),
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]],
+              let info = attachments.first,
+              let rect = (info[.contentRect] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) })
+        else { return nil }
+        let scale = (info[.scaleFactor] as? Double).map { CGFloat($0) } ?? 1
+        let frame = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+        let content = CGRect(x: rect.minX * scale, y: rect.minY * scale,
+                             width: rect.width * scale, height: rect.height * scale).integral.intersection(frame)
+        return content.isNull || content.width < 1 || content.height < 1 ? nil : content
+    }
+
+    /// `content` (pixels from the top left corner) as a layer's unit rectangle, whose
+    /// origin is at the bottom left.
+    nonisolated static func unitRect(_ content: CGRect, in frame: CGSize) -> CGRect {
+        CGRect(x: content.minX / frame.width, y: 1 - content.maxY / frame.height,
+               width: content.width / frame.width, height: content.height / frame.height)
     }
 
     private func contentSize(scale: CGFloat) -> NSSize {
