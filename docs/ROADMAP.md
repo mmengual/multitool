@@ -320,7 +320,7 @@ Questions ouvertes :
 **Besoin** (10 décembre 2026) : partager dans Meet et Teams plusieurs apps choisies, sans
 le reste du bureau, depuis un écran de 34 pouces trop chargé pour être partagé entier.
 
-Découpage en 3 lots :
+Découpage en 4 lots :
 1. Scène visible et ressources : écrit, à essayer à l'écran. La sortie devient une fenêtre
    normale et visible, « Multitool — Scène », que Meet, Teams et Zoom choisissent dans le
    sélecteur de macOS. Elle se gare au bord de l'écran ou revient devant. La zone se trace
@@ -336,6 +336,10 @@ Découpage en 3 lots :
    parmi les apps choisies, où qu'elle soit, centrée sur fond noir. Une app non choisie
    passée devant ne change rien. Une fenêtre montrée fermée ou une app quittée fait passer
    à la fenêtre la plus en avant des apps choisies, ou au noir.
+4. Apps changées en direct et fenêtre témoin : écrit, à essayer à l'écran. « Apps » change
+   les apps d'un partage d'apps sans l'arrêter. « Réduire » envoie la scène derrière les
+   autres fenêtres et ouvre une petite fenêtre témoin flottante qui montre ce que voient
+   les participants, dans les 2 modes.
 
 Décisions du lot 1 (11 décembre 2026) :
 - Abandon de la fenêtre invisible : le sélecteur de macOS 27 ne permet pas de la choisir.
@@ -377,6 +381,23 @@ Décisions du lot 3 (11 décembre 2026) :
   Une fenêtre fermée n'arrête pas le flux : une vérification toutes les 0,5 s la remplace.
 - Décision n° 1645 : le focus sur une app non choisie ne change pas l'image.
 
+Décisions du lot 4 (12 décembre 2026) :
+- La scène réduite garde sa taille : l'app de visio la capture à sa taille en pixels.
+  Vérifié sur macOS 27.2 : envoyée derrière et recouverte, elle se capture seule en entier.
+- Quand Multitool devient actif, ses fenêtres passent devant, la scène réduite comprise,
+  environ 12 ms après `didBecomeActive`. Renvoyée derrière depuis cette notification, elle
+  ne passe jamais devant (rang relevé toutes les millisecondes).
+- La fenêtre témoin porte `sharingType = .none` : absente des images de ScreenCaptureKit,
+  mais encore listée par `SCShareableContent`. Les filtres du partage l'écartent aussi
+  d'eux-mêmes, vérifié à l'image avec la fenêtre témoin rendue capturable.
+- Changement de liste pendant un partage d'apps : chaque passage de la mise à jour relit
+  la liste en vigueur après ses attentes, et la fenêtre montrée doit passer le contrôle
+  des apps choisies avec cette liste, sinon la fenêtre la plus en avant des apps
+  restantes ou le noir. Une app retirée quitte l'image en 103 à 127 ms et n'y revient
+  pas, même avec une demande concurrente dans les 100 ms. Pendant une relance du flux,
+  une image noire la remplace aussitôt.
+
 Cadrage détaillé du lot 1, mesures comprises : [docs/regionshare-lot1-brief.md](regionshare-lot1-brief.md).
 Cadrage du lot 2 : [docs/regionshare-lot2-brief.md](regionshare-lot2-brief.md).
 Cadrage du lot 3 : [docs/regionshare-lot3-brief.md](regionshare-lot3-brief.md).
+Cadrage du lot 4 : [docs/regionshare-lot4-brief.md](regionshare-lot4-brief.md).

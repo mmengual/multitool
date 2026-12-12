@@ -66,7 +66,7 @@ struct RegionSharePane: View {
     /// Read at the opening and at each app launched or quit, not continuously.
     @State private var apps: [RegionShareApp] = []
 
-    private static let shareNote = "« Partager des apps » : cochez des apps, la scène « \(ShareWindowController.title) » montre la fenêtre active de l'une d'elles, où qu'elle soit à l'écran. Quand une autre app passe devant, la scène garde la dernière fenêtre, en direct. Les menus déroulants et les info-bulles n'apparaissent pas dans ce mode. « Partager une zone » : tracez une zone sur l'écran sous le pointeur, Multitool la diffuse dans la scène. Dans Meet, Teams ou Zoom, partagez une fenêtre puis cliquez « \(ShareWindowController.title) ». Garée au bord de l'écran, la scène reste partagée."
+    private static let shareNote = "« Partager des apps » : cochez des apps, la scène « \(ShareWindowController.title) » montre la fenêtre active de l'une d'elles, où qu'elle soit à l'écran. Quand une autre app passe devant, la scène garde la dernière fenêtre, en direct. Les menus déroulants et les info-bulles n'apparaissent pas dans ce mode. « Apps » change les apps partagées sans arrêter le partage. « Partager une zone » : tracez une zone sur l'écran sous le pointeur, Multitool la diffuse dans la scène. Dans Meet, Teams ou Zoom, partagez une fenêtre puis cliquez « \(ShareWindowController.title) ». Garée au bord de l'écran, la scène reste partagée. Réduite, elle passe derrière les autres fenêtres et reste partagée : une petite fenêtre témoin, que l'on déplace à la souris, montre ce que voient les participants, et un clic dessus ramène la scène devant."
 
     private static let appsNote = "Pour le partage d'une zone. Interrupteur allumé : seules les fenêtres des apps cochées apparaissent, à leur place, le reste de la zone en noir. Une app non cochée passée devant n'apparaît pas. Sans app cochée qui ait une fenêtre, l'image est noire. Éteint : toute la zone est partagée, la liste reste retenue. Multitool n'apparaît jamais. Une web app installée depuis Chrome (Meet, par exemple) a sa propre ligne, distincte de Chrome. Un changement s'applique au partage en cours."
 
@@ -80,12 +80,13 @@ struct RegionSharePane: View {
             OrbeSection(title: "Partage", note: Self.shareNote) {
                 OrbeRow(title: share.isFocusShare ? "Apps partagées" : share.source == nil ? "État" : "Zone partagée") {
                     OrbeBadge(ton: RegionShareStatus.ton(share), text: RegionShareStatus.text(share))
+                    RegionShareAppsButton()
                     RegionShareButton()
                 }
                 if case .sharing = share.state {
                     OrbeFilet()
                     OrbeRow(title: "Scène") {
-                        RegionShareSceneButton()
+                        RegionShareSceneButton(withPark: true)
                     }
                     OrbeFilet(inset: 0)
                     SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher(),
@@ -257,18 +258,43 @@ private struct RegionShareAppRow: View {
     }
 }
 
-/// During a share: parks the scene at the screen's edge, or brings it back in front.
+/// During a share: tucks the scene behind the other windows, or brings it back in front.
+/// `withPark`, in the pane: also parks it at the screen's edge, or tucks it once parked.
 /// Used by the pane and the popover.
 struct RegionShareSceneButton: View {
     @ObservedObject private var share = RegionShareController.shared
     var compact = false
+    var withPark = false
 
     var body: some View {
-        if share.sceneParked {
-            Button("Montrer la scène") { share.showScene() }
+        if share.scenePlace == .front {
+            Button("Réduire") { share.tuckScene() }
                 .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
         } else {
-            Button("Garer la scène") { share.parkScene() }
+            Button("Montrer la scène") { share.showScene() }
+                .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+        }
+        if withPark {
+            if share.scenePlace == .parked {
+                Button("Réduire") { share.tuckScene() }
+                    .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+            } else {
+                Button("Garer la scène") { share.parkScene() }
+                    .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
+            }
+        }
+    }
+}
+
+/// During a share of apps: reopens the picker on the apps of the share, to change them
+/// without stopping it. Used by the pane and the popover.
+struct RegionShareAppsButton: View {
+    @ObservedObject private var share = RegionShareController.shared
+    var compact = false
+
+    var body: some View {
+        if case .sharing = share.state, case .focus(let apps) = share.source {
+            Button("Apps") { AppPicker.shared.show(mode: .edit(current: apps)) }
                 .buttonStyle(OrbeButtonStyle(variante: .contour, compact: compact))
         }
     }

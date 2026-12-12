@@ -28,10 +28,35 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
     /// scene shows that part only, centered on its black background.
     private var centersContent = false
     var onClose: (() -> Void)?
+    /// A click on the witness window.
+    var onWitnessClick: (() -> Void)?
+    /// Open while the scene is tucked behind the other windows.
+    private(set) var witness: WitnessWindow?
+    var isTucked: Bool { witness != nil }
+    private var activationObserver: NSObjectProtocol?
 
-    /// `--share-demo`: images posted on the layer, and the size of the last one.
+    /// `--share-demo`: images posted on the layer, and the size of the last one, and the
+    /// times the tucked scene was sent back after Multitool became active.
     private(set) var posted = 0
     private(set) var lastImageSize = CGSize.zero
+    private(set) var sentBackOnActivation = 0
+
+    override init() {
+        super.init()
+        // Tested on macOS 27.2: when Multitool becomes active (popover, settings), its
+        // windows come in front, the tucked scene too, about 12 ms after this
+        // notification. Sent back from it, the scene never shows in front (window list
+        // sampled every millisecond). From `willBecomeActive`, it comes in front anyway.
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isTucked, let w = self.window else { return }
+                w.orderBack(nil)
+                self.sentBackOnActivation += 1
+            }
+        }
+    }
 
     /// Opens the scene in front, centered on `screen`. `centersContent`: focus share.
     func show(imagePixels: CGSize, on screen: NSScreen, centersContent: Bool = false) {
@@ -68,11 +93,32 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         bringForward()
     }
 
-    /// After a change of the image size: the scene keeps its top left corner, or its parked place.
+    /// After a change of the image size: the scene keeps its top left corner, or its parked
+    /// place. Tucked, it stays behind and the witness takes the new proportion.
     func resize(imagePixels: CGSize, parked: Bool) {
         self.imagePixels = imagePixels
         applyContentSize()
         if parked { park() }
+        witness?.fit(imagePixels: imagePixels)
+    }
+
+    /// Behind the other windows, at its size and place: the visio app still captures it.
+    /// The witness opens and shows the frames from now on, the last one at once.
+    func tuck() {
+        guard let w = window, witness == nil else { return }
+        w.orderBack(nil)
+        let witness = WitnessWindow(imagePixels: imagePixels, on: home ?? w.screen)
+        witness.onClick = { [weak self] in self?.onWitnessClick?() }
+        self.witness = witness
+        if let buffer = shownBuffer { showOnWitness(buffer) }
+        witness.orderFrontRegardless()
+    }
+
+    /// In front again at its place, not centered: the witness closes.
+    func untuck() {
+        guard let w = window, witness != nil else { return }
+        closeWitness()
+        w.orderFrontRegardless()
     }
 
     /// Centered on the region's screen, above the other windows.
@@ -128,6 +174,7 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         }
         CATransaction.commit()
         shownBuffer = buffer
+        if witness != nil { showOnWitness(buffer) }
         posted += 1
         lastImageSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
     }
@@ -149,11 +196,27 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
     }
 
     private func reset() {
+        closeWitness()
         window = nil
         contentLayer = nil
         shownBuffer = nil
         home = nil
         centersContent = false
+    }
+
+    /// The same surface and the same part of it as the scene.
+    private func showOnWitness(_ buffer: CMSampleBuffer) {
+        guard let witness, let layer = contentLayer,
+              let pixelBuffer = CMSampleBufferGetImageBuffer(buffer),
+              let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue()
+        else { return }
+        witness.show(surface, contentsRect: layer.contentsRect)
+    }
+
+    private func closeWitness() {
+        witness?.onClick = nil
+        witness?.close()
+        witness = nil
     }
 
     /// Where ScreenCaptureKit put the content in the frame, in pixels from the top left

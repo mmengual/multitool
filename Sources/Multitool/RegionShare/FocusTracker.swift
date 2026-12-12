@@ -21,7 +21,7 @@ final class FocusTracker {
     private(set) static var live = 0
     private(set) static var liveAXObservers = 0
 
-    private let apps: Set<String>
+    private var apps: Set<String>
     private let onSignal: (Signal) -> Void
     private var workspaceObservers: [NSObjectProtocol] = []
     private var axObserver: AXObserver?
@@ -72,6 +72,22 @@ final class FocusTracker {
         stopObservingApp()
         if started { Self.live -= 1 }
         Log.app.info("focus tracker stopped: \(removed) workspace observers removed, trackers alive \(Self.live), AX observers \(Self.liveAXObservers)")
+    }
+
+    /// The list changed during the share. The app observed, removed from the list, is no
+    /// longer observed. An app added and active is observed at once and its window asked.
+    func update(apps new: Set<String>) {
+        guard !stopped else { return }
+        let added = new.subtracting(apps)
+        apps = new
+        if let pid = observedPID,
+           NSRunningApplication(processIdentifier: pid).map({ !isChosen($0) }) ?? true {
+            stopObservingApp()
+        }
+        guard started, let front = NSWorkspace.shared.frontmostApplication, isChosen(front),
+              let bundleID = front.bundleIdentifier, added.contains(bundleID) else { return }
+        observe(front.processIdentifier)
+        onSignal(.app(front.processIdentifier))
     }
 
     private func isChosen(_ app: NSRunningApplication) -> Bool {

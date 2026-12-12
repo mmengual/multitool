@@ -55,18 +55,21 @@ struct PopoverView: View {
                 }
                 OrbeFilet(inset: 0)
                 row(.regionShare, status: RegionShareStatus.text(share)) {
-                    if case .sharing = share.state {
-                        RegionShareSceneButton(compact: true)
-                    }
-                    // Idle, the 2 start buttons take the line below: the row is too narrow.
-                    if !shareIdle {
+                    // Idle or sharing, the buttons take the line below: the row is too narrow.
+                    if !shareIdle && !shareRunning {
                         RegionShareButton(compact: true)
                     }
                 }
-                if shareIdle {
+                if shareIdle || shareRunning {
                     HStack(spacing: Orbe.Space.s3) {
                         Spacer(minLength: 0)
-                        RegionShareStartButtons(compact: true)
+                        if shareRunning {
+                            RegionShareAppsButton(compact: true)
+                            RegionShareSceneButton(compact: true)
+                            RegionShareButton(compact: true)
+                        } else {
+                            RegionShareStartButtons(compact: true)
+                        }
                     }
                     .padding(.bottom, Orbe.Space.s3)
                 }
@@ -177,6 +180,11 @@ struct PopoverView: View {
         case .idle, .error: return true
         default: return false
         }
+    }
+
+    private var shareRunning: Bool {
+        if case .sharing = share.state { return true }
+        return false
     }
 
     /// During a share, what the posted filter shows. Otherwise, the choice in the settings.

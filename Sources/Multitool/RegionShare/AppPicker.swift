@@ -1,37 +1,69 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// « Partager des apps »: a floating window, centered on the screen under the pointer,
 /// with a tile per app that has a window (the list of the pane, Multitool excepted).
-/// The apps chosen the last time are checked again. « Partager » saves the choice and
-/// starts the share of these apps, followed by focus.
+/// `.start`: the apps chosen the last time are checked again, « Partager » saves the
+/// choice and starts the share of these apps, followed by focus. `.edit`, during a share
+/// of apps: the apps of the share are checked, « Appliquer » changes the list without
+/// stopping the share.
 @MainActor
 final class AppPicker: NSObject, NSWindowDelegate {
     static let shared = AppPicker()
     static let title = "Partager des apps"
+    static let editTitle = "Apps partagées"
+
+    enum Mode: Equatable {
+        case start
+        case edit(current: Set<String>)
+    }
 
     private var panel: NSPanel?
+    private var mode: Mode?
+    /// Closes the picker when the share it belongs to ends, or when a share starts.
+    private var stateObserver: AnyCancellable?
 
-    func show() {
+    func show(mode: Mode = .start) {
         if let panel {
-            NSApp.activate(ignoringOtherApps: true)
-            panel.makeKeyAndOrderFront(nil)
-            return
+            // The same kind of picker comes in front, the other kind is replaced.
+            if Self.sameKind(self.mode, mode) {
+                NSApp.activate(ignoringOtherApps: true)
+                panel.makeKeyAndOrderFront(nil)
+                return
+            }
+            close()
         }
         let settings = Settings.shared
-        let apps = RegionShareApps.withWindows()
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        // Only the apps listed: an app checked last time and gone now is not shared unseen.
-        let listed = Set(apps.map(\.bundleID))
-        let model = AppPickerModel(apps: apps, checked: Set(settings.regionShareFocusApps).intersection(listed))
-        let view = AppPickerView(model: model,
+        var apps = RegionShareApps.withWindows()
+        let checked: Set<String>
+        switch mode {
+        case .start:
+            // Only the apps listed: an app checked last time and gone now is not shared unseen.
+            checked = Set(settings.regionShareFocusApps).intersection(apps.map(\.bundleID))
+        case .edit(let current):
+            // A chosen app running without a window keeps its tile. One no longer running
+            // has none, and leaves the list on « Appliquer ».
+            for bundleID in current where !apps.contains(where: { $0.bundleID == bundleID }) {
+                guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    .first(where: { !$0.isTerminated }) else { continue }
+                apps.append(RegionShareApp(bundleID: bundleID, name: running.localizedName ?? bundleID, running: true))
+            }
+            checked = current.intersection(apps.map(\.bundleID))
+        }
+        apps.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let model = AppPickerModel(apps: apps, checked: checked)
+        let editing = mode != .start
+        let view = AppPickerView(model: model, editing: editing,
                                  onCancel: { [weak self] in self?.close() },
-                                 onShare: { [weak self] chosen in self?.share(chosen, order: apps) })
+                                 onShare: { [weak self] chosen in
+                                     if editing { self?.apply(chosen) } else { self?.share(chosen, order: apps) }
+                                 })
         let host = NSHostingController(rootView: view)
         host.sizingOptions = .preferredContentSize
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: host.view.fittingSize),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = Self.title
+        panel.title = editing ? Self.editTitle : Self.title
         panel.level = .floating
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
@@ -44,6 +76,13 @@ final class AppPicker: NSObject, NSWindowDelegate {
         panel.setFrameOrigin(NSPoint(x: (visible.midX - size.width / 2).rounded(),
                                      y: (visible.midY - size.height / 2).rounded()))
         self.panel = panel
+        self.mode = mode
+        // @Published sends the new value before storing it: read from the event.
+        stateObserver = RegionShareController.shared.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                MainActor.assumeIsolated { self?.shareStateChanged(state) }
+            }
         // Keys (esc, return) go to the key window of the active app.
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -56,6 +95,31 @@ final class AppPicker: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         panel?.delegate = nil
         panel = nil
+        mode = nil
+        stateObserver = nil
+    }
+
+    private static func sameKind(_ a: Mode?, _ b: Mode) -> Bool {
+        switch (a, b) {
+        case (.start, .start), (.edit, .edit): return true
+        default: return false
+        }
+    }
+
+    /// `.edit` closes when the share stops, `.start` when a share starts.
+    private func shareStateChanged(_ state: RegionShareController.State) {
+        switch (mode, state) {
+        case (.edit, .sharing): return
+        case (.edit, _): close()
+        case (.start, .starting), (.start, .sharing): close()
+        default: return
+        }
+    }
+
+    private func apply(_ chosen: Set<String>) {
+        guard !chosen.isEmpty else { return }
+        close()
+        RegionShareController.shared.updateFocusApps(chosen)
     }
 
     private func share(_ chosen: Set<String>, order: [RegionShareApp]) {
@@ -83,6 +147,8 @@ final class AppPickerModel: ObservableObject {
 
 struct AppPickerView: View {
     @ObservedObject var model: AppPickerModel
+    /// During a share: « Appliquer » instead of « Partager ».
+    var editing = false
     let onCancel: () -> Void
     let onShare: (Set<String>) -> Void
     /// False for the demo's drawing: `ImageRenderer` draws no scroll view.
@@ -114,7 +180,9 @@ struct AppPickerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Orbe.Space.s5) {
-            Text("Cochez les apps à partager. La scène montre la fenêtre active de l'une d'elles, où qu'elle soit, et garde la dernière quand une autre app passe devant.")
+            Text(editing
+                 ? "Cochez les apps à partager. Le partage continue. Si l'app montrée est décochée, la scène passe à la fenêtre la plus en avant des apps cochées, ou au noir."
+                 : "Cochez les apps à partager. La scène montre la fenêtre active de l'une d'elles, où qu'elle soit, et garde la dernière quand une autre app passe devant.")
                 .orbe(.texteS, Orbe.texte2)
                 .fixedSize(horizontal: false, vertical: true)
             if model.apps.isEmpty {
@@ -132,7 +200,7 @@ struct AppPickerView: View {
                 Button("Annuler", action: onCancel)
                     .buttonStyle(.orbe)
                     .keyboardShortcut(.cancelAction)
-                Button("Partager") { onShare(model.checked) }
+                Button(editing ? "Appliquer" : "Partager") { onShare(model.checked) }
                     .buttonStyle(.orbePlein)
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.checked.isEmpty)

@@ -167,6 +167,17 @@ final class Settings: ObservableObject {
     @Published var regionShareFocusApps: [String] = [] {
         didSet { defaults.set(regionShareFocusApps, forKey: "regionShare.focusApps") }
     }
+    /// Bottom left corner of the witness window, in screen points, where it was last
+    /// dropped. nil: the bottom right corner of the scene's screen.
+    @Published var regionShareWitnessOrigin: CGPoint? {
+        didSet {
+            if let p = regionShareWitnessOrigin {
+                defaults.set([Double(p.x), Double(p.y)], forKey: "regionShare.witnessOrigin")
+            } else {
+                defaults.removeObject(forKey: "regionShare.witnessOrigin")
+            }
+        }
+    }
 
     static let regionShareFPSChoices = [15, 30]
     static let regionShareMaxHeightChoices = [1080, 1440, 0]
@@ -264,6 +275,13 @@ final class Settings: ObservableObject {
         }
         if let v = Self.bundleIDList(defaults, forKey: "regionShare.apps") { regionShareApps = v }
         if let v = Self.bundleIDList(defaults, forKey: "regionShare.focusApps") { regionShareFocusApps = v }
+        if let stored = defaults.object(forKey: "regionShare.witnessOrigin") {
+            if let v = stored as? [Double], v.count == 2, v.allSatisfy(\.isFinite) {
+                regionShareWitnessOrigin = CGPoint(x: v[0], y: v[1])
+            } else {
+                Log.app.error("settings: regionShare.witnessOrigin rejected, not 2 numbers")
+            }
+        }
     }
 
     /// A stored list of bundle IDs, empty strings and duplicates removed, each rejection

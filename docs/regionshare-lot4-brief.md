@@ -180,8 +180,178 @@ relevés sur la garantie pendant un changement de liste.
 
 ## 7. Mineurs notés, sans correction
 
-À remplir.
+- `sharingType = .none` retire la fenêtre témoin des images de ScreenCaptureKit (capture
+  d'écran, capture de Multitool, partage d'écran entier d'une visio) mais pas de
+  `SCShareableContent` : elle y reste listée, donc probablement dans le choix de fenêtre
+  d'une visio. Choisie, elle donnerait une image vide. À regarder par l'essai 8.
+- Le renvoi derrière ne suit que l'activation de Multitool. Non vérifiés : un clic sur
+  l'icône du Dock quand Multitool est déjà actif, un clic sur une partie visible de la
+  scène réduite. La scène garée sans bord libre (déjà derrière, lot 1) n'est pas renvoyée
+  derrière à l'activation.
+- Démo `--share-focus` : la fenêtre montrée fermée est remplacée en 833 à 965 ms, contre
+  562 à 839 ms au lot 3. Même chemin (vérification toutes les 0,5 s), non touché par ce lot.
+- Une mise à jour déjà en train de poser une fenêtre de l'app retirée (`updateContentFilter`
+  en cours au moment de « Appliquer ») la pose, puis le contrôle qui suit la retire. Cette
+  fenêtre peut donc rester à l'image le temps d'une mise à jour (de l'ordre de 100 ms)
+  après le retrait. Le cas n'a pas été produit par la démo : la demande en cours, à 140 ms,
+  lisait encore le contenu et a été refusée avec la nouvelle liste.
+- Démo `--share-apps` : `noir-sans-mire.png` manquait à 1 passage, aucune image n'étant
+  arrivée dans les 1,5 s du filtre noir. Cause : l'environnement, pas le lot. Rejouée
+  2 fois sur la 0.14.1 construite à part et 2 fois sur le lot 4, la démo l'écrit les
+  4 fois, entièrement noir, avec 23 à 25 images reçues après le filtre.
+- Le reste d'une fenêtre d'app retirée déjà en cours de pose est borné par la fin de la
+  mise à jour en cours plus un passage, soit jusqu'à environ 150 ms, sans délai maximal
+  imposé dans le code.
+- Après le 6e essai du filtre de secours (3 s), seul `sharingType = .none` écarte la
+  fenêtre témoin de l'image, jusqu'à la mise à jour suivante.
+- En zone limitée aux apps cochées, chaque lecture du filtre ajoutée par la réduction peut
+  arrêter le partage si elle échoue (règle du lot 2, déclenchée plus souvent).
+- L'observateur `didBecomeActive` de la scène n'est jamais retiré, inerte hors de l'état
+  réduit.
+- Le pop-up « Apps » active Multitool, comme le pop-up de départ : la scène réduite est
+  alors renvoyée derrière, et l'app active précédente reprend la main à la fermeture.
 
 ## 8. Mesures et décisions prises pendant la réalisation
 
-À remplir.
+### Étape 1 du 12 décembre 2026 : scène réduite et fenêtre témoin
+
+Écran principal Retina (2056 × 1329 points, échelle 2). Sonde hors dépôt d'abord, puis
+démos `--share-demo` et `--share-demo --share-focus` (Slack, Firefox, 2 apps d'essai).
+
+- Scène recouverte, capturée seule comme le fait une visio : complète dans les 2 modes.
+  Zone : 1280 × 800 px, la mire entière. Apps : 1920 × 1080 px, Slack centré
+  (1374 × 1079 px). 14 à 16 images reçues par seconde pendant qu'elle est recouverte.
+- Fenêtre témoin : même image, même centrage (Slack 458 × 360 px dans 640 × 360, même
+  proportion à 0,1 % près). 320 × 200 points en zone 16:10, 320 × 180 en apps 16:9.
+- Activation de Multitool, scène réduite : sans remède, la scène passe au rang 0 environ
+  12 ms après `didBecomeActive`. Renvoyée derrière depuis `didBecomeActive`, elle ne bouge
+  pas : rang relevé toutes les millisecondes, 29 sur 30 avant, pendant et après (zone),
+  30 sur 31 (apps). Depuis `willBecomeActive`, elle passe quand même devant.
+- `sharingType = .none` : la fenêtre témoin posée sur une fenêtre de la démo est absente
+  d'une capture d'écran sans exclusion (`ecran-sous-temoin.png`, couleur de la fenêtre
+  dessous seulement). Elle reste listée par `SCShareableContent` (section 7).
+- Partage de zone, fenêtre témoin posée sur la zone et devant la mire : absente de l'image
+  partagée, et encore absente une fois rendue capturable (`.readOnly`) : le filtre seul
+  l'écarte.
+- Transitions, lues au journal : réduire depuis devant, montrer depuis réduit (scène
+  devant à la même place, témoin fermé), garer depuis réduit (rang 0 puis au bord, témoin
+  fermé), réduire depuis garé, changement de taille réduit (320 × 200 vers 1280 × 800 px,
+  coin haut gauche gardé, scène toujours derrière), erreur du flux et arrêt (témoin et
+  scène fermés, place `front`).
+- Place de la fenêtre témoin : par défaut 1716,20 (coin bas droit, marge de 20 points).
+  Une place gardée à 300,300 est reprise, une place à -50000,0 revient au défaut.
+- `--share-demo` seul : « whole region », 147 images en 10,13 s, scène garée puis
+  reconfigurée en 320 × 200, comme au lot 3. `--share-focus` : changements en 205 à 222 ms,
+  même flux, fenêtre hors liste refusée, relances après départ d'app en 154 à 156 ms, état
+  `sharing` tout du long, 0 suivi et 0 observateur Accessibilité à l'arrêt.
+
+Décisions prises seul :
+- Réduire depuis l'état garé ramène d'abord la scène au centre : l'état réduit veut
+  toujours dire « à sa place, derrière ».
+- Volet : chaque bouton mène à un autre état. Devant : « Réduire » et « Garer la scène ».
+  Réduite : « Montrer la scène » et « Garer la scène ». Garée : « Montrer la scène » et
+  « Réduire ».
+- Fenêtre témoin sans bord, fond noir, ombre. Un glisser commence à 3 points, la place est
+  enregistrée à la fin du glisser. Une place est hors écran quand son centre n'est sur
+  aucun écran branché.
+- Filtre qui liste les fenêtres de Multitool (secours, et mire de la démo) : relu toutes
+  les 0,5 s, 6 fois au plus, tant que ScreenCaptureKit ne liste pas la fenêtre témoin.
+- Démo : la fenêtre qui recouvre la scène est une fenêtre de la démo. La fenêtre témoin
+  est rendue capturable le temps de sa propre image et de la 2e image de zone. L'activation
+  est rendue par `--activation-thief`, `NSApp.deactivate()` laissant la build active.
+
+### Étape 2 du 12 décembre 2026 : apps changées en direct
+
+Démo `--share-demo --share-focus` avec Slack, Firefox et les 2 apps d'essai du lot 3. La
+1re app d'essai est relancée sans activation, ajoutée à la liste par `updateFocusApps`,
+montrée, puis retirée. Aucune app de l'utilisateur n'a été activée. Images dans
+`scratchpad/lot4/apps/`.
+
+Mesures du passage après les corrections. « Filtre » : la fenêtre posée dans le filtre
+(`focusShown`) quitte l'app retirée. « Image » : la 1re image postée sur la scène et la
+fenêtre témoin qui n'est plus celle de l'app retirée, reconnue à sa couleur unie, et la
+dernière image de l'app retirée.
+
+| Cas | Filtre | Image | Après |
+|---|---|---|---|
+| retrait seul (`retrait-avant.png`, `retrait-apres.png`) | 104 ms | 122 ms, dernière image de l'app à 54 ms | jamais revenue |
+| retrait puis, 30 ms après, signal `.app` de l'app retirée | 100 ms | 127 ms, dernière à 59 ms | jamais revenue |
+| retrait puis, 30 ms après, demande de sa fenêtre | 103 ms | 124 ms, dernière à 56 ms | jamais revenue |
+| relance du flux en cours, retrait 10 ms après | 3 ms | 14 ms, image noire, puis Slack à 167 ms | jamais revenue |
+| mise à jour de sa 2e fenêtre en cours, retrait 140 ms après la demande | 60 ms | 103 ms, dernière à 34 ms | jamais revenue, 2e fenêtre refusée |
+
+Le 1er passage, avant les corrections, ne mesurait que le filtre : 69 à 125 ms, et 1 ms
+pour la relance, où seul le filtre était vidé, l'image figée de l'app retirée restant à
+l'écran jusqu'à la 1re image du nouveau flux.
+
+- Retrait seul : même flux, état `sharing` tout du long, 19 images reçues pendant la
+  mesure. L'image passe à Slack (`retrait-apres.png`, Slack centré, 1374 × 1079 px), la
+  fenêtre la plus en avant des apps restantes. Une fenêtre de l'app retirée demandée
+  ensuite est refusée, l'image reste.
+- Dans aucun cas l'app retirée ne revient après avoir quitté l'image (historique horodaté
+  de chaque fenêtre posée et de chaque image postée, relu après chaque cas).
+- Délai : pas de regroupement de 100 ms après un changement de liste, il reste la lecture
+  du contenu (57 à 100 ms) et `updateContentFilter` (32 à 44 ms).
+- Fenêtre de choix en mode « Apps » dessinée hors écran (`choix-des-apps-edition.png`) :
+  « Appliquer », texte propre au mode, apps du partage cochées, app retirée décochée.
+- Rejoués avec la build finale : `--share-demo` seul (« whole region », 146 images en
+  10,23 s, garée puis 320 × 200, étapes de la scène réduite identiques à l'étape 1),
+  `--share-apps` avec la zone du lot 2 (mêmes filtres, restrictions en 187 et 101 ms,
+  élargissement regroupé en 435 ms, voir section 7 pour `noir-sans-mire.png`),
+  `--share-focus` (changements en 207 à 248 ms, relances en 140 et 148 ms, 0 suivi et
+  0 observateur Accessibilité à l'arrêt), `--capture-share-test --share-focus
+  --steal-activation` (3 images de 640 × 360 px sur 3, partages restés `sharing`, 31 et
+  32 images reçues pendant l'étape). Réglages de l'app installée identiques avant et
+  après, aucun processus de démo restant.
+
+Décisions prises seul :
+- Nouvelle demande `FocusTarget.check` : le contrôle mis en file par un changement de
+  liste. Il ne remplace pas une demande déjà en attente (`focusWanted ?? .check`), il ne
+  change rien si la fenêtre montrée passe le contrôle, et ne sort pas du noir.
+- `requestFocus(_:immediate:)` : le regroupement de 100 ms démarre, comme au lot 3, une
+  fois la mise à jour en cours finie. `immediate` l'annule, même déjà commencé.
+- Échec avec une fenêtre qui ne passe plus le contrôle : noir. Si le noir échoue, une
+  fenêtre disparue relance le flux comme au lot 3, une fenêtre encore là (app retirée)
+  arrête le partage avec « Partage arrêté : l'image n'a pas pu quitter une app retirée ».
+- En fin de démarrage et de relance du flux, une liste changée pendant `startCapture`
+  déclenche un contrôle immédiat. Au démarrage, ce cas ne peut pas arriver aujourd'hui
+  (changement refusé hors de l'état `sharing`), la relecture est gardée par sécurité.
+- Le réglage `regionShare.focusApps` prend la nouvelle liste triée par identifiant. La
+  démo ne l'écrit pas.
+- Le suivi n'envoie le signal d'une app active que si elle vient d'être ajoutée. Une app
+  retirée encore observée cesse de l'être.
+- Le pop-up s'appelle « Apps partagées » en mode « Apps ». Il se ferme quand l'état du
+  partage quitte `sharing`, et le pop-up de départ quand un partage démarre ou tourne.
+- Bouton « Apps » : dans le volet, sur la ligne de l'état à côté de « Arrêter ». Dans le
+  popover, en tête de la 2e ligne.
+- Démo : relance du flux simulée par `demoRestartFocusStream`, une seule, la règle des
+  2 arrêts inexpliqués en 5 s restant en vigueur.
+
+### À essayer à l'écran
+
+Les essais 1 à 8 de la section 6, et en plus :
+- le clic et le glisser réels sur la fenêtre témoin, sa place retrouvée après un
+  redémarrage de Multitool,
+- l'affichage du popover et du volet pendant un partage, scène devant, réduite et garée,
+- « Apps » avec une app choisie qui tourne sans fenêtre : sa tuile doit rester cochée,
+- l'icône du Dock cliquée scène réduite, Multitool déjà actif ou non.
+
+### Corrections après relecture
+
+Relecture indépendante du 12 décembre 2026 : aucun bloquant, aucune fuite durable,
+2 défauts et 1 point à vérifier.
+- `focusFailed`, contenu illisible : la fenêtre montrée était traitée comme hors liste, et
+  le partage pouvait s'arrêter en parlant d'une app retirée sans retrait. Corrigé : sans
+  contenu lisible, la décision repose sur la liste en vigueur et l'app de la fenêtre
+  montrée, retenue à sa pose. App toujours choisie et fenêtre encore là : image gardée,
+  comme au lot 3. App retirée : noir, sinon arrêt avec « l'image n'a pas pu quitter une app
+  retirée ». Le message d'arrêt ne parle d'app retirée que dans ce cas, sinon « la fenêtre
+  montrée n'a pas pu être remplacée par l'image noire ».
+- Relance du flux : la scène et la fenêtre témoin gardaient la dernière image de l'ancien
+  flux jusqu'à la 1re du nouveau, même d'une app retirée. Corrigé : image noire posée dès
+  qu'une relance commence alors que l'app de la fenêtre montrée n'est plus choisie, et dès
+  qu'un retrait survient pendant une relance. Mesuré : image noire 14 ms après le retrait.
+- Réduction : le filtre qui doit lister la fenêtre témoin est demandé sans les 300 ms de
+  regroupement.
+- `noir-sans-mire.png` : comparaison avec la 0.14.1 construite à part, voir section 7.
+

@@ -17,8 +17,14 @@ final class RegionShareController: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published private(set) var currentRegion: CGRect?
-    /// The scene is at a screen edge, or behind the other windows.
-    @Published private(set) var sceneParked = false
+    /// Where the scene is: in front, parked at a screen edge (or behind the other windows
+    /// without a free edge), or tucked behind the other windows with the witness window open.
+    enum ScenePlace: Equatable {
+        case front
+        case parked
+        case tucked
+    }
+    @Published private(set) var scenePlace: ScenePlace = .front
 
     /// What the filter posted on the running stream shows. nil without a share.
     enum FilterSummary: Equatable {
@@ -44,11 +50,13 @@ final class RegionShareController: NSObject, ObservableObject {
 
     /// Focus share: a given window, the frontmost window of an app (the tracker's signal,
     /// resolved when the update runs), or the frontmost window of the chosen apps (the
-    /// shown one closed, its app quit), black when there is none.
+    /// shown one closed, its app quit), black when there is none. `check`: nothing asked,
+    /// the window shown is checked against the list in force (after a change of the list).
     enum FocusTarget: Equatable, Sendable {
         case window(CGWindowID)
         case app(pid_t)
         case frontmost
+        case check
     }
     /// Focus share: the name of the app whose window is shown, nil while black.
     @Published private(set) var focusShownApp: String?
@@ -113,18 +121,30 @@ final class RegionShareController: NSObject, ObservableObject {
     /// was posted, in seconds.
     private var demoRestrictionAsked: Date?
     private(set) var demoRestrictionDelay: Double?
+    /// Filter updates asked again because the posted filter lists Multitool's windows and
+    /// ScreenCaptureKit didn't list the witness yet.
+    private var witnessListingTries = 0
 
     /// Focus share: the fixed image size, set once at the start.
     private var focusImage = CGSize.zero
     /// Focus share: the window in the filter posted, nil for the black image.
     private var focusShown: CGWindowID? {
-        didSet { if focusShown != oldValue { focusShownPID = focusShown.flatMap(Self.ownerPID) } }
+        didSet {
+            guard focusShown != oldValue else { return }
+            focusShownPID = focusShown.flatMap(Self.ownerPID)
+            focusShownBundleID = focusShownPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+            demoShownHistory.append((Date(), focusShown, focusShownPID))
+            if demoShownHistory.count > 200 { demoShownHistory.removeFirst(100) }
+        }
     }
     /// Focus share: the last target asked and not handled yet. The last request wins.
     private var focusWanted: FocusTarget?
     /// Focus share: updates run one after the other, one waiting at most.
     private var focusUpdate: Task<Void, Never>?
     private var focusUpdateWaiting = false
+    /// Focus share: the update waiting skips the grouping delay, and that delay while it runs.
+    private var focusSkipGrouping = false
+    private var focusDelay: Task<Void, Never>?
     /// Focus share: when the oldest request not handled yet was made.
     private var focusAsked: Date?
     /// Focus share: the focus signals, and the check that the window shown still exists.
@@ -137,6 +157,11 @@ final class RegionShareController: NSObject, ObservableObject {
     /// Focus share: the process of the window shown, and when that window or its app was
     /// last seen going away.
     private var focusShownPID: pid_t?
+    /// Focus share: the app of the window shown, read when it was posted: what is known of
+    /// it when the content can't be read.
+    private var focusShownBundleID: String?
+    /// Focus share: the session of the stream restart running, nil without one.
+    private var focusRestartSession: Int?
     private var shownWentAt: Date?
     /// `--share-demo`: focus update passes ended (posted, identical, refused or failed),
     /// windows posted, and the last delays in seconds: from the request to the filter
@@ -152,6 +177,8 @@ final class RegionShareController: NSObject, ObservableObject {
     /// `--share-demo`: the last read of `SCShareableContent` in a focus update, in seconds.
     private(set) var demoFocusReadDelay: Double?
     private(set) var demoFocusLog = ""
+    /// `--share-demo`: each change of the window in the focus filter, with its process.
+    private(set) var demoShownHistory: [(at: Date, window: CGWindowID?, pid: pid_t?)] = []
 
     override init() {
         super.init()
@@ -173,6 +200,7 @@ final class RegionShareController: NSObject, ObservableObject {
         scene.onClose = { [weak self] in
             Task { @MainActor in await self?.stop() }
         }
+        scene.onWitnessClick = { [weak self] in self?.showScene() }
         // @Published sends before the value is stored: the new values come with the event.
         let settings = Settings.shared
         settingsObserver = settings.$regionShareFPS.combineLatest(settings.$regionShareMaxHeight)
@@ -251,23 +279,50 @@ final class RegionShareController: NSObject, ObservableObject {
         screen = nil
         currentRegion = nil
         source = nil
-        sceneParked = false
+        scenePlace = .front
         state = .idle
         if let stream {
             try? await stream.stopCapture()
         }
     }
 
+    /// Tucked: in front again first, then parked. The witness closes.
     func parkScene() {
         guard state == .sharing else { return }
+        let from = scenePlace
+        scene.untuck()
         scene.park()
-        sceneParked = true
+        scenePlace = .parked
+        Log.app.info("share scene: parked, from \(String(describing: from), privacy: .public)")
     }
 
+    /// Tucked: in front at its place, not centered, the witness closed. Otherwise
+    /// centered in front, as from the parked place.
     func showScene() {
         guard state == .sharing else { return }
-        scene.bringForward()
-        sceneParked = false
+        let from = scenePlace
+        if from == .tucked {
+            scene.untuck()
+        } else {
+            scene.bringForward()
+        }
+        scenePlace = .front
+        Log.app.info("share scene: shown, from \(String(describing: from), privacy: .public)")
+    }
+
+    /// Behind the other windows, at its size, the witness window open. Parked, the scene
+    /// comes back to the center first: tucked always means at its place in front, behind.
+    func tuckScene() {
+        guard state == .sharing, scenePlace != .tucked else { return }
+        let from = scenePlace
+        if from == .parked { scene.bringForward() }
+        scene.tuck()
+        scenePlace = .tucked
+        Log.app.info("share scene: tucked, from \(String(describing: from), privacy: .public), witness \(self.scene.witness?.windowNumber ?? 0)")
+        // The fallback filter lists Multitool's windows when it is posted: the witness
+        // gets in the list through a new filter.
+        witnessListingTries = 0
+        scheduleFilterUpdate(immediate: true)
     }
 
     // MARK: - Development
@@ -333,6 +388,29 @@ final class RegionShareController: NSObject, ObservableObject {
     /// `--share-demo`: the scale of the scene's screen.
     var demoSceneScale: CGFloat { scene.window?.backingScaleFactor ?? 1 }
 
+    /// `--share-demo`: the scene's frame, in screen points.
+    var sceneFrame: NSRect? { scene.window?.frame }
+
+    /// `--share-demo`: the witness window, open while the scene is tucked.
+    var demoWitness: WitnessWindow? { scene.witness }
+
+    /// `--share-demo`: times the tucked scene was sent back after Multitool became active.
+    var demoSentBackOnActivation: Int { scene.sentBackOnActivation }
+
+    /// `--share-demo --share-focus`: a restart of the focus stream, as after a stop the
+    /// window shown going away doesn't explain. One per 5 s at most, or the share stops.
+    func demoRestartFocusStream() async {
+        await restartFocusStream(after: "relance simulée par la démo")
+    }
+
+    /// `--share-demo`: the running stream stops with an error, through the delegate's path.
+    func demoFailStream() {
+        guard let stream else { return }
+        let error = NSError(domain: "RegionShareDemo", code: -1,
+                            userInfo: [NSLocalizedDescriptionKey: "erreur simulée par la démo"])
+        self.stream(stream, didStopWithError: error)
+    }
+
     /// `--share-demo`: whether the window server still lists a window.
     static func demoWindowListed(_ id: CGWindowID) -> Bool { windowExists(id) }
 
@@ -369,7 +447,7 @@ final class RegionShareController: NSObject, ObservableObject {
             // know the scene. Before the capture starts too: a still region sends a single
             // frame, the scene must be there for it.
             scene.show(imagePixels: geometry.pixelSize, on: screen)
-            sceneParked = false
+            scenePlace = .front
             // Off-screen windows too: the scene, parked or behind, stays excluded.
             var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             guard session == self.session else { return }
@@ -463,7 +541,7 @@ final class RegionShareController: NSObject, ObservableObject {
         }
         guard stream === self.stream else { return }
         applied = (fps, maxHeight)
-        scene.resize(imagePixels: geometry.pixelSize, parked: sceneParked)
+        scene.resize(imagePixels: geometry.pixelSize, parked: scenePlace == .parked)
         Log.app.info("share reconfigured: \(geometry.width)×\(geometry.height) px, \(fps) images/s")
     }
 
@@ -578,6 +656,17 @@ final class RegionShareController: NSObject, ObservableObject {
                 }
                 Log.app.info("share filter updated: \(filter.log, privacy: .public)")
             }
+            // A filter that lists Multitool's windows takes the witness once ScreenCaptureKit
+            // lists it, after a pass of the window server: read again in half a second.
+            if filter.listsOurWindows, let witness = scene.witness?.windowNumber,
+               !content.windows.contains(where: { $0.windowID == CGWindowID(witness) }), witnessListingTries < 6 {
+                witnessListingTries += 1
+                Log.app.info("share: witness not listed yet by ScreenCaptureKit, filter read again in 0.5 s")
+                Task {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    if session == self.session { scheduleFilterUpdate(immediate: true) }
+                }
+            }
         } catch {
             await filterFailed(error.localizedDescription, choice: choice, session: session)
             return
@@ -627,21 +716,64 @@ final class RegionShareController: NSObject, ObservableObject {
     /// The path of every change of the window shown, the focus tracker's included.
     /// Requests close together end in a single update, after the one running, and the
     /// last request wins. A request made while the share starts is handled once it runs.
-    func requestFocus(_ target: FocusTarget) {
+    /// `immediate`: the update waiting skips the 100 ms of grouping, still after the one
+    /// running.
+    func requestFocus(_ target: FocusTarget, immediate: Bool = false) {
         guard case .focus = source else { return }
         if focusAsked == nil { focusAsked = Date() }
         focusWanted = target
+        if immediate {
+            focusSkipGrouping = true
+            focusDelay?.cancel()
+        }
         guard state == .sharing, !focusUpdateWaiting else { return }
         focusUpdateWaiting = true
         let previous = focusUpdate
         let session = self.session
         focusUpdate = Task {
             await previous?.value
-            try? await Task.sleep(nanoseconds: Self.focusGrouping)
+            guard session == self.session else { return }
+            if !focusSkipGrouping {
+                let delay = Task<Void, Never> { try? await Task.sleep(nanoseconds: Self.focusGrouping) }
+                focusDelay = delay
+                await delay.value
+                focusDelay = nil
+            }
             guard session == self.session else { return }
             focusUpdateWaiting = false
+            focusSkipGrouping = false
             await updateFocus()
         }
+    }
+
+    /// « Appliquer » of the picker during a share of apps: the list changes without
+    /// stopping the share. Refused outside the sharing state of a share of apps and for an
+    /// empty list. The list is replaced in `source`, in the tracker and in the setting,
+    /// then a check of the image is always queued, immediate: the update pass decides
+    /// whether the window shown may stay (see `updateFocus`).
+    @discardableResult
+    func updateFocusApps(_ apps: Set<String>) -> Bool {
+        guard state == .sharing, case .focus(let old) = source else {
+            Log.app.error("share focus: list change refused, no share of apps running")
+            return false
+        }
+        guard !apps.isEmpty else {
+            Log.app.error("share focus: list change refused, no app")
+            return false
+        }
+        source = .focus(apps: apps)
+        if followsSettings { Settings.shared.regionShareFocusApps = apps.sorted() }
+        focusTracker?.update(apps: apps)
+        // A restart running: the scene keeps the old stream's last image until the new
+        // one's first, maybe of an app just removed. Black meanwhile, the new stream reads
+        // the list after its waits.
+        if focusRestartSession == session, !old.subtracting(apps).isEmpty {
+            postBlackFrame()
+            Log.app.info("share focus: list changed during a restart, black posted meanwhile")
+        }
+        Log.app.info("share focus: list changed, \(old.count) app(s) then \(apps.count), \(old.subtracting(apps).count) removed, \(apps.subtracting(old).count) added")
+        requestFocus(focusWanted ?? .check, immediate: true)
+        return true
     }
 
     /// The window of the chosen apps that is the most in front: first in the window
@@ -737,11 +869,12 @@ final class RegionShareController: NSObject, ObservableObject {
             guard !apps.isEmpty else { throw Self.failure("Aucune app choisie") }
             // The scene takes its size once: the visio app shares it at that size.
             scene.show(imagePixels: size, on: screen, centersContent: true)
-            sceneParked = false
+            scenePlace = .front
             // A focus change during the start is replayed once the stream runs.
             startFocusFollowing(apps: apps, session: session)
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            guard session == self.session else { return }
+            // The list in force after the wait.
+            guard session == self.session, case .focus(let apps) = source else { return }
             let window = Self.frontmostShareable(content: content, apps: apps)
             guard let built = focusFilter(window, content: content) else { throw Self.failure("Écran introuvable") }
 
@@ -771,8 +904,14 @@ final class RegionShareController: NSObject, ObservableObject {
             if followsSettings, settings.regionShareFPS != fps {
                 scheduleReconfiguration(fps: settings.regionShareFPS, maxHeight: settings.regionShareMaxHeight)
             }
-            // A window asked while the share was starting.
-            if let wanted = focusWanted { requestFocus(wanted) }
+            // The list changed during `startCapture` (not possible today, the change needs
+            // the sharing state): the window posted is checked at once.
+            if case .focus(let now) = source, now != apps {
+                requestFocus(focusWanted ?? .check, immediate: true)
+            } else if let wanted = focusWanted {
+                // A window asked while the share was starting.
+                requestFocus(wanted)
+            }
         } catch {
             guard session == self.session else { return }
             stream = nil
@@ -789,8 +928,12 @@ final class RegionShareController: NSObject, ObservableObject {
     /// screen, a region or another app. A window refused leaves the image as it is.
     /// `.frontmost` without any window of the chosen apps posts black. On failure, the
     /// window shown stays while it exists, otherwise black.
+    /// Invariant of every pass, whatever the target: the window shown must pass the gate
+    /// with the list in force, read after the wait. Otherwise the target becomes the
+    /// frontmost window of the chosen apps, black without one: a refused window, an app
+    /// without a window or a check never keep a window of an app removed from the list.
     private func updateFocus() async {
-        guard state == .sharing, case .focus(let apps) = source, let stream,
+        guard state == .sharing, case .focus = source, let stream,
               let target = focusWanted else { return }
         defer { demoFocusPasses += 1 }
         focusWanted = nil
@@ -806,29 +949,45 @@ final class RegionShareController: NSObject, ObservableObject {
             return
         }
         demoFocusReadDelay = Date().timeIntervalSince(read)
-        guard session == self.session, stream === self.stream else {
+        // The list in force after the wait: it may have changed during the read.
+        guard session == self.session, stream === self.stream, case .focus(let apps) = source else {
             Log.app.info("share: focus update dropped, the share stopped or restarted meanwhile")
             return
         }
-        let window: SCWindow?
+        var window: SCWindow?
+        /// Why the image would stay as it is, nil when the target gives a window or black.
+        var kept: String?
         switch target {
         case .window(let id):
-            guard let found = content.windows.first(where: { $0.windowID == id }), Self.isShareable(found, apps: apps) else {
-                demoFocusLog = "window \(id) refused: not a listed window of a chosen app"
+            if let found = content.windows.first(where: { $0.windowID == id }), Self.isShareable(found, apps: apps) {
+                window = found
+            } else {
+                kept = "window \(id) refused: not a listed window of a chosen app"
                 Log.app.info("share focus: window \(id) refused, not a listed window of a chosen app")
-                return
             }
-            window = found
         case .app(let pid):
             // Decision n° 1645: an app outside the chosen ones, or a chosen app without a
             // window on screen, changes nothing.
-            guard let found = Self.frontmostShareable(content: content, apps: apps, process: pid) else {
-                demoFocusLog = "pid \(pid): no window of a chosen app, image kept"
-                return
+            if let found = Self.frontmostShareable(content: content, apps: apps, process: pid) {
+                window = found
+            } else {
+                kept = "pid \(pid): no window of a chosen app"
             }
-            window = found
         case .frontmost:
             window = Self.frontmostShareable(content: content, apps: apps)
+        case .check:
+            kept = "check"
+        }
+        if let kept {
+            let shownPasses = focusShown.map { id in
+                content.windows.first(where: { $0.windowID == id }).map { Self.isShareable($0, apps: apps) } ?? false
+            } ?? true
+            guard !shownPasses else {
+                demoFocusLog = kept + ", image kept"
+                return
+            }
+            window = Self.frontmostShareable(content: content, apps: apps)
+            Log.app.info("share focus: \(kept, privacy: .public), window shown \(self.focusShown ?? 0) outside the list in force: \(window.map { "window \($0.windowID)" } ?? "black", privacy: .public)")
         }
         guard window?.windowID != focusShown else { return }
         guard let built = focusFilter(window, content: content) else {
@@ -856,15 +1015,32 @@ final class RegionShareController: NSObject, ObservableObject {
         Log.app.info("share focus: \(built.log, privacy: .public)")
     }
 
-    /// The window shown stays while it exists: it is a chosen app's. Gone, black takes
-    /// its place. If black can't be posted either, the share stops rather than keep a
-    /// filter on a window that no longer exists.
+    /// The window shown stays while it still passes the gate with the list in force, read
+    /// after the wait. Otherwise (gone, or its app removed from the list) black takes its
+    /// place. If black can't be posted either: a window gone makes the stream restart (lot
+    /// 3), a window still there stops the share with its message, never kept in the image.
+    /// Content unreadable: the decision rests on what is known, the list in force and the
+    /// app of the window shown read when it was posted. A window of an app still chosen
+    /// that still exists stays (lot 3), a window of an app removed takes black.
     private func focusFailed(_ reason: String, session: Int) async {
         Log.app.error("share: focus update failed: \(reason, privacy: .public)")
-        guard session == self.session, let stream, let shown = focusShown, !Self.windowExists(shown) else { return }
+        guard session == self.session, let stream, focusShown != nil else { return }
+        let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard session == self.session, stream === self.stream, case .focus(let apps) = source,
+              let shown = focusShown else { return }
+        let gone = !Self.windowExists(shown)
+        let removed = !(focusShownBundleID.map(apps.contains) ?? false)
+        if let content {
+            if let window = content.windows.first(where: { $0.windowID == shown }), Self.isShareable(window, apps: apps) {
+                Log.app.info("share focus: window \(shown) kept after a failure, it passes the list in force")
+                return
+            }
+        } else if !removed, !gone {
+            Log.app.info("share focus: window \(shown) kept after a failure, content unreadable, its app is still chosen")
+            return
+        }
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            guard session == self.session, stream === self.stream else { return }
+            guard let content else { throw Self.failure("contenu partageable illisible") }
             guard let black = focusFilter(nil, content: content) else { throw Self.failure("écran introuvable") }
             try await stream.updateContentFilter(black.filter)
             guard session == self.session else { return }
@@ -872,12 +1048,21 @@ final class RegionShareController: NSObject, ObservableObject {
             focusShownApp = nil
             postBlackFrame()
             demoFocusLog = black.log
-            Log.app.info("share focus: window \(shown) gone after a failure, black posted")
+            Log.app.info("share focus: window \(shown) \(gone ? "gone" : "outside the list", privacy: .public) after a failure, black posted")
         } catch {
             Log.app.error("share: black image not posted: \(error.localizedDescription, privacy: .public)")
             guard session == self.session else { return }
-            // A stream that takes no filter is replaced: it can't stay on a window gone.
-            await restartFocusStream(after: error.localizedDescription)
+            if gone {
+                // A stream that takes no filter is replaced: it can't stay on a window gone.
+                await restartFocusStream(after: error.localizedDescription)
+                return
+            }
+            let stopped = session + 1
+            await stop()
+            guard state == .idle, self.session == stopped else { return }
+            state = .error(removed
+                ? "Partage arrêté : l'image n'a pas pu quitter une app retirée (\(error.localizedDescription))"
+                : "Partage arrêté : la fenêtre montrée n'a pas pu être remplacée par l'image noire (\(error.localizedDescription))")
         }
     }
 
@@ -905,6 +1090,9 @@ final class RegionShareController: NSObject, ObservableObject {
             lastFocusRestart = Date()
         }
         Log.app.info("share focus: restart, \(explained ? "the window shown went away" : "unexplained stop", privacy: .public)")
+        // The scene keeps the last image until the new stream's first one: an app removed
+        // from the list leaves it now, black in its place.
+        let shownRemoved = focusShown != nil && !(focusShownBundleID.map(apps.contains) ?? false)
         shownWentAt = nil
         focusTracker?.stop()
         focusTracker = nil
@@ -919,11 +1107,16 @@ final class RegionShareController: NSObject, ObservableObject {
         focusShown = nil
         focusShownApp = nil
         focusUpdateWaiting = false
+        focusSkipGrouping = false
+        focusRestartSession = session
+        defer { if focusRestartSession == session { focusRestartSession = nil } }
+        if shownRemoved { postBlackFrame() }
         startFocusFollowing(apps: apps, session: session)
         do {
             try? await old?.stopCapture()
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            guard session == self.session else { return }
+            // The list in force after the waits: it may have changed meanwhile.
+            guard session == self.session, case .focus(let apps) = source else { return }
             let window = Self.frontmostShareable(content: content, apps: apps)
             guard let built = focusFilter(window, content: content) else { throw Self.failure("Écran introuvable") }
             let relay = FrameRelay { [weak self] buffer in
@@ -949,7 +1142,12 @@ final class RegionShareController: NSObject, ObservableObject {
             demoFocusRestarts += 1
             demoFocusRestartDelay = Date().timeIntervalSince(asked)
             Log.app.info("share focus: stream restarted after « \(message, privacy: .public) »: \(built.log, privacy: .public)")
-            if let wanted = focusWanted { requestFocus(wanted) }
+            // The list changed during `startCapture`: the window posted is checked at once.
+            if case .focus(let now) = source, now != apps {
+                requestFocus(focusWanted ?? .check, immediate: true)
+            } else if let wanted = focusWanted {
+                requestFocus(wanted)
+            }
         } catch {
             guard session == self.session else { return }
             Log.app.error("share focus: stream not restarted: \(error.localizedDescription, privacy: .public)")
@@ -1099,6 +1297,9 @@ final class RegionShareController: NSObject, ObservableObject {
         focusWanted = nil
         focusAsked = nil
         focusUpdateWaiting = false
+        focusSkipGrouping = false
+        focusDelay?.cancel()
+        focusDelay = nil
     }
 
     /// The window fitted whole in the fixed image, without distortion.
@@ -1180,6 +1381,9 @@ final class RegionShareController: NSObject, ObservableObject {
         let log: String
         /// Bundle IDs of the checked apps in the filter, limited mode only.
         var apps: Set<String> = []
+        /// Multitool's windows are left out one by one, as listed when the filter is built:
+        /// a window opened later isn't, unless a new filter is built.
+        var listsOurWindows = false
     }
 
     /// Switch off: the whole screen, as in 0.12.0, whatever the list. Switch on: only the
@@ -1209,7 +1413,8 @@ final class RegionShareController: NSObject, ObservableObject {
                                    key: "all|\(ids(ourApps.map(\.processID)))|\(ids(kept.map(\.windowID)))", log: log)
             }
             return BuiltFilter(filter: SCContentFilter(display: display, excludingWindows: ourWindows),
-                               summary: .wholeRegion, key: "all-windows|\(ids(ourWindows.map(\.windowID)))", log: log)
+                               summary: .wholeRegion, key: "all-windows|\(ids(ourWindows.map(\.windowID)))", log: log,
+                               listsOurWindows: true)
         }
 
         // An app quitting can still be listed: it no longer counts as running.
@@ -1230,7 +1435,7 @@ final class RegionShareController: NSObject, ObservableObject {
             log += ", pattern kept"
             return BuiltFilter(filter: SCContentFilter(display: display, including: shared + [ours], exceptingWindows: ourWindows),
                                summary: summary, key: key + "|\(ids(ourWindows.map(\.windowID)))", log: log,
-                               apps: sharedApps)
+                               apps: sharedApps, listsOurWindows: true)
         }
         return BuiltFilter(filter: SCContentFilter(display: display, including: shared, exceptingWindows: []),
                            summary: summary, key: key, log: log, apps: sharedApps)
@@ -1277,7 +1482,7 @@ extension RegionShareController: SCStreamDelegate {
             self.screen = nil
             self.currentRegion = nil
             self.source = nil
-            self.sceneParked = false
+            self.scenePlace = .front
             self.state = .error(message)
         }
     }
