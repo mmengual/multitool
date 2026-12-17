@@ -319,4 +319,10 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
 /// Not pulled back into the screen: a parked scene is mostly off-screen.
 private final class SceneWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    /// Never the key window: when the key one closes (the capture selector, a popover),
+    /// AppKit picks the next that can be and puts it in front of every app. The scene,
+    /// even tucked, then covered what was about to be captured (0.15.1, macOS 27.2).
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
