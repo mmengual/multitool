@@ -3,6 +3,15 @@
   <channel>
     <title>Multitool</title>
     <item>
+      <title>Multitool 0.15.1</title>
+      <pubDate>Thu, 17 Dec 2026 09:49:05 GMT</pubDate>
+      <sparkle:version>64</sparkle:version>
+      <sparkle:shortVersionString>0.15.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Partage : la scène ne plante plus quand elle passe d&#x27;un écran à un autre, et l&#x27;image ne se fige plus quand les aperçus du menu et des réglages ont été fermés.</li></ul>]]></description>
+      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/895123594" type="application/octet-stream" sparkle:edSignature="xUR9hKnJpNXO7cp8TrCZDvhHza6IWzXDtzfVCqJH2QIpwpgg13UhhXFKuqUduJfuLT+N3w+E2zBDTfa7qtZFDg==" length="4097966"/>
+    </item>
+    <item>
       <title>Multitool 0.15.0</title>
       <pubDate>Sat, 12 Dec 2026 15:36:05 GMT</pubDate>
       <sparkle:version>62</sparkle:version>
@@ -82,15 +91,6 @@
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul><li>Captures d&#x27;écran : annotations sur une capture (rectangle, ellipse, flèche, texte), 6 couleurs, 3 épaisseurs, déplacement et redimensionnement des formes, ⌘Z et ⇧⌘Z. ⌘C copie l&#x27;image annotée et ferme. L&#x27;original est gardé et les annotations restent modifiables.</li></ul>]]></description>
       <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/841997420" type="application/octet-stream" sparkle:edSignature="j9ZeMZtwA3U+fUOHxf5+KFkXMRM1NJwFd34WAS8zlYU1yoweU+/tcmAvAuXukoynyEjTxy4Hpdc5Y2KKHflRCQ==" length="3458916"/>
-    </item>
-    <item>
-      <title>Multitool 0.8.0</title>
-      <pubDate>Sun, 06 Dec 2026 17:33:42 GMT</pubDate>
-      <sparkle:version>33</sparkle:version>
-      <sparkle:shortVersionString>0.8.0</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Captures d&#x27;écran (nouveau module, désactivé par défaut) : capture du plein écran et d&#x27;une zone au raccourci, galerie par date dans une fenêtre unique, ⌘C copie et ferme, ⌘S enregistre, glisser vers une autre app, épingle, rétention réglable.</li><li>macOS 14 est désormais la version minimale.</li></ul>]]></description>
-      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/841888019" type="application/octet-stream" sparkle:edSignature="NHAGQgR6VsTqVVjnD3Hzpw+XgP4uflHu7PfIgZso5h/O5scTua0kTIVZqiZ2gEs2cG2LJ2AfpN1d52s6tTvdBQ==" length="3339014"/>
     </item>
   </channel>
 </rss>
