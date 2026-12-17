@@ -20,7 +20,7 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
     private var contentLayer: CALayer?
     /// The buffer whose IOSurface the layer shows. Retained while the layer holds the
     /// surface: once released, ScreenCaptureKit writes the next frames into it.
-    private var shownBuffer: CMSampleBuffer?
+    private(set) var shownBuffer: CMSampleBuffer?
     private var imagePixels = CGSize.zero
     /// The screen of the shared region: the scene is centered on it and parked at its edges.
     private var home: NSScreen?
@@ -28,6 +28,11 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
     /// scene shows that part only, centered on its black background.
     private var centersContent = false
     var onClose: (() -> Void)?
+    /// At its parked place: a resize puts it back there.
+    private var isParked = false
+    /// Waits for the end of a drag to another screen before the resize.
+    private var settling: Timer?
+    private var isSettling = false
     /// A click on the witness window.
     var onWitnessClick: (() -> Void)?
     /// Open while the scene is tucked behind the other windows.
@@ -125,9 +130,11 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
     func bringForward() {
         guard let w = window, let screen = home ?? w.screen else { return }
         let visible = screen.visibleFrame
-        let size = w.frame.size
-        w.setFrameOrigin(NSPoint(x: (visible.midX - size.width / 2).rounded(),
-                                 y: min(visible.midY - size.height / 2, visible.maxY - size.height).rounded()))
+        let size = frameSize(of: w, on: screen)
+        isParked = false
+        let origin = NSPoint(x: (visible.midX - size.width / 2).rounded(),
+                             y: min(visible.midY - size.height / 2, visible.maxY - size.height).rounded())
+        w.setFrame(NSRect(origin: origin, size: size), display: true)
         w.orderFrontRegardless()
     }
 
@@ -136,10 +143,11 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
     /// a free edge, the scene stays in place behind the other windows.
     func park() {
         guard let w = window, let screen = home ?? w.screen else { return }
+        isParked = true
         let others = NSScreen.screens.filter { $0 != screen }.map(\.frame)
         let frame = screen.frame
         let visible = screen.visibleFrame
-        let size = w.frame.size
+        let size = frameSize(of: w, on: screen)
         let middleY = min(visible.midY - size.height / 2, visible.maxY - size.height)
         let origin: NSPoint
         if !others.contains(where: { abs($0.maxY - frame.minY) < 1 && $0.minX < frame.maxX && $0.maxX > frame.minX }) {
@@ -152,7 +160,7 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
             w.orderBack(nil)
             return
         }
-        w.setFrameOrigin(NSPoint(x: origin.x.rounded(), y: origin.y.rounded()))
+        w.setFrame(NSRect(origin: NSPoint(x: origin.x.rounded(), y: origin.y.rounded()), size: size), display: true)
     }
 
     /// Main thread only.
@@ -190,13 +198,45 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         onClose?()
     }
 
-    /// Moved to a screen of another scale: 1 point per image pixel again.
+    /// Moved to a screen of another scale: 1 point per image pixel again, once the mouse
+    /// button is released. Never from here: the resize keeps the top left corner, so the
+    /// window, smaller, could be back mostly on the screen it came from, whose scale made
+    /// it resize again, from within this call, until the stack overflowed (0.15.0).
     func windowDidChangeBackingProperties(_ notification: Notification) {
-        applyContentSize()
+        guard !isSettling, settling == nil else { return }
+        // Dragged away from its parked place by hand: it stays where it is dropped.
+        if NSEvent.pressedMouseButtons & 1 != 0 { isParked = false }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, self.settling === timer else { return timer.invalidate() }
+                guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
+                timer.invalidate()
+                self.settling = nil
+                self.settle()
+            }
+        }
+        settling = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// The size for the screen the window is on now, and the window kept on that screen:
+    /// its scale no longer changes. Parked, it goes back to its place on its own screen.
+    /// On no screen, it comes back to the region's: seen with windows moved by code across
+    /// 2 screens, which macOS 27.2 sometimes shifts by a whole screen.
+    private func settle() {
+        guard let w = window, let screen = (isParked ? home : w.screen) ?? home ?? NSScreen.main else { return }
+        isSettling = true
+        defer { isSettling = false }
+        applyContentSize(on: screen)
+        if isParked { park() }
+        Log.app.info("share scene: screen of scale \(screen.backingScaleFactor), \(Int(w.frame.width))×\(Int(w.frame.height)) points, scale now \(w.backingScaleFactor)")
     }
 
     private func reset() {
         closeWitness()
+        settling?.invalidate()
+        settling = nil
+        isParked = false
         window = nil
         contentLayer = nil
         shownBuffer = nil
@@ -248,14 +288,31 @@ final class ShareWindowController: NSObject, NSWindowDelegate {
         NSSize(width: (imagePixels.width / scale).rounded(), height: (imagePixels.height / scale).rounded())
     }
 
-    private func applyContentSize() {
+    /// The window's size once on `screen`, which can have another scale than its current one.
+    private func frameSize(of w: NSWindow, on screen: NSScreen) -> NSSize {
+        w.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize(scale: screen.backingScaleFactor))).size
+    }
+
+    /// `screen`: the window moved there, and stays within it, or over it when larger.
+    private func applyContentSize(on screen: NSScreen? = nil) {
         guard let w = window else { return }
-        let size = contentSize(scale: w.backingScaleFactor)
+        let size = contentSize(scale: screen?.backingScaleFactor ?? w.backingScaleFactor)
         let current = w.contentRect(forFrameRect: w.frame)
-        guard current.size != size else { return }
+        guard current.size != size || screen != nil else { return }
         // Top left corner kept: the title bar stays where it was.
         let content = NSRect(x: current.minX, y: current.maxY - size.height, width: size.width, height: size.height)
-        w.setFrame(w.frameRect(forContentRect: content), display: true)
+        var frame = w.frameRect(forContentRect: content)
+        if let visible = screen?.visibleFrame { frame.origin = Self.origin(of: frame, within: visible) }
+        w.setFrame(frame, display: true)
+    }
+
+    /// The nearest place inside `area`. Larger than it: centered across, title bar at the top.
+    private static func origin(of frame: NSRect, within area: NSRect) -> NSPoint {
+        let x = frame.width > area.width ? area.midX - frame.width / 2
+            : min(max(frame.minX, area.minX), area.maxX - frame.width)
+        let y = frame.height > area.height ? area.maxY - frame.height
+            : min(max(frame.minY, area.minY), area.maxY - frame.height)
+        return NSPoint(x: x.rounded(), y: y.rounded())
     }
 }
 

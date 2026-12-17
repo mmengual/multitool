@@ -87,6 +87,7 @@ struct PopoverView: View {
                 }
                 if case .sharing = share.state {
                     SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher(),
+                                            latest: { share.latestFrame },
                                             centersContent: share.isFocusShare)
                         .frame(height: 140)
                         .clipShape(RoundedRectangle(cornerRadius: Orbe.Rayon.m))

@@ -90,6 +90,7 @@ struct RegionSharePane: View {
                     }
                     OrbeFilet(inset: 0)
                     SampleBufferPreviewView(publisher: share.framePublisher.eraseToAnyPublisher(),
+                                            latest: { share.latestFrame },
                                             centersContent: share.isFocusShare)
                         .frame(height: 220)
                         .clipShape(RoundedRectangle(cornerRadius: Orbe.Rayon.m))

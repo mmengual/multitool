@@ -70,6 +70,8 @@ final class RegionShareController: NSObject, ObservableObject {
     /// The frames posted on the scene, on the main thread. The settings and popover
     /// previews subscribe while their view exists.
     let framePublisher = PassthroughSubject<CMSampleBuffer, Never>()
+    /// The frame the scene shows, for a preview coming on screen.
+    var latestFrame: CMSampleBuffer? { scene.shownBuffer }
 
     private let selector = RegionSelector()
     private let scene = ShareWindowController()
@@ -416,7 +418,9 @@ final class RegionShareController: NSObject, ObservableObject {
 
     // MARK: - Streaming setup
 
-    private static let queueDepth = 3
+    /// The scene shows 1 and the stream writes in another. A layer macOS stops drawing can
+    /// keep 1 more, and the stream freezes without an error when none is left: 2 to spare.
+    private static let queueDepth = 5
 
     private func startStreaming(region: CGRect, screen: NSScreen, fps: Int, maxHeight: Int,
                                 keeping: [CGWindowID] = []) async {
