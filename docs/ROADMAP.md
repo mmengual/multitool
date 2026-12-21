@@ -241,8 +241,6 @@ Questions ouvertes :
 - Écran externe, sans encoche : aucun masquage aujourd'hui, non testé.
 - Identifiant stable d'une icône, nécessaire au classement : l'inventaire numérote
   par position.
-- L'icône de Multitool devient noire quand le moniteur signale une anomalie : la
-  teinte d'alerte ne sort pas en couleur sur macOS 27.
 
 ## 4. Screenshot (dans l'esprit de Shottr)
 

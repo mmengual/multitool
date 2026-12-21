@@ -335,22 +335,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The one place that decides what the button shows, from the recording,
     /// the dropped keys and the anomalies.
+    ///
+    /// Never sets `contentTintColor`: on macOS 27's menu bar, tinting an
+    /// `NSStatusBarButton` turns both its template icon and its title pure black.
+    /// Colored states apply a palette symbol configuration (`isTemplate` becomes
+    /// `false`), while the normal state stays a template image.
     private func refreshStatusButton() {
         guard let button = statusItem?.button else { return }
+        button.contentTintColor = nil
         if case .recording(let since) = CaptureRecorder.shared.state {
-            button.image = NSImage(systemSymbolName: "stop.circle.fill",
-                                   accessibilityDescription: "Arrêter l'enregistrement")
-            button.contentTintColor = .systemRed
+            button.image = Self.statusSymbol("stop.circle.fill",
+                                             description: "Arrêter l'enregistrement",
+                                             palette: [.white, .systemRed])
             let seconds = max(0, Int(Date().timeIntervalSince(since)))
             button.title = String(format: " %d:%02d", seconds / 60, seconds % 60)
             button.toolTip = "Arrêter l'enregistrement"
         } else {
-            button.image = NSImage(systemSymbolName: "wrench.and.screwdriver",
-                                   accessibilityDescription: "Multitool")
-            button.contentTintColor = anomalyTitle != nil ? NSColor(Orbe.alerte) : nil
+            let palette: [NSColor]? = anomalyTitle != nil ? [NSColor(Orbe.alerte)] : nil
+            button.image = Self.statusSymbol("wrench.and.screwdriver",
+                                             description: "Multitool",
+                                             palette: palette)
             button.title = droppedKeys > 0 ? " \(droppedKeys)" : ""
             button.toolTip = anomalyTitle ?? "Multitool"
         }
+    }
+
+    private static func statusSymbol(_ name: String, description: String, palette: [NSColor]?) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: description) else { return nil }
+        guard let palette else { return base }
+        return base.withSymbolConfiguration(.init(paletteColors: palette)) ?? base
     }
 
     private func setUpStatusItem() {
