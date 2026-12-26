@@ -3,6 +3,15 @@
   <channel>
     <title>Multitool</title>
     <item>
+      <title>Multitool 0.16.0</title>
+      <pubDate>Sat, 26 Dec 2026 23:22:36 GMT</pubDate>
+      <sparkle:version>70</sparkle:version>
+      <sparkle:shortVersionString>0.16.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Anti-veille : un interrupteur garde le Mac éveillé et l&#x27;écran allumé, capot ouvert, pour laisser tourner une tâche longue</li><li>Sur batterie, le Mac retrouve sa veille normale à 20 %, et l&#x27;anti-veille reprend au retour du secteur</li><li>L&#x27;icône de la barre des menus est pleine quand l&#x27;anti-veille est active</li></ul>]]></description>
+      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/949168049" type="application/octet-stream" sparkle:edSignature="NSZMn7L9YZmT2yKCK/jaWYDSJ+T5TbZKuehiGiaz/htFa/Ch+KGz3yf3/SVIr1KUIwXuIqyDgsfLvuCjAb8DDA==" length="4117011"/>
+    </item>
+    <item>
       <title>Multitool 0.15.3</title>
       <pubDate>Mon, 21 Dec 2026 21:53:04 GMT</pubDate>
       <sparkle:version>68</sparkle:version>
@@ -82,15 +91,6 @@
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul><li>Captures : un clic sur une vignette de la galerie sélectionne la capture.</li></ul>]]></description>
       <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/846428874" type="application/octet-stream" sparkle:edSignature="vOu85e/NASEWZKVgeAZrdaDjrqYiHbmCw9ZLCsNx5JqRAcP+IR1BC07ReQdBs6ZgaUHL+ErNciuI9KiLl1d6Dg==" length="3762464"/>
-    </item>
-    <item>
-      <title>Multitool 0.11.0</title>
-      <pubDate>Mon, 07 Dec 2026 09:26:16 GMT</pubDate>
-      <sparkle:version>48</sparkle:version>
-      <sparkle:shortVersionString>0.11.0</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Captures : montage d&#x27;un animé. Coupes au début, à la fin et au milieu, vitesse de 0,5× à 4×, images par seconde du GIF au choix. L&#x27;enregistrement d&#x27;origine n&#x27;est jamais modifié.</li></ul>]]></description>
-      <enclosure url="https://api.github.com/repos/mmengual/multitool/releases/assets/844812033" type="application/octet-stream" sparkle:edSignature="bOZxc6/v5FVGori7rnHm04awGY8XyfehIvqLTbx2+MIpg1AYP+wsXwgnEw92DlL3H25X1ix2EenUd4DuVDVbCA==" length="3762370"/>
     </item>
   </channel>
 </rss>
