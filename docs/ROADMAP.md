@@ -13,6 +13,7 @@ risqué, et chaque section se complète au fur et à mesure.
 | 3 | Menu Bar | en cours | Pas d'API publique pour gérer les icônes des autres apps : le module règle les interrupteurs par app de macOS 27, par un outil signé Developer ID. À revérifier à chaque version de macOS. |
 | 4 | Screenshot | en cours | Le plus gros chantier, et le plus personnel. Réutilise la sélection de zone et ScreenCaptureKit déjà présents. |
 | 5 | Partage | en cours | Module existant, repris pour Meet et Teams sur macOS 27 : sortie visible (la « scène »), choix des apps partagées, puis partage des apps suivies au focus. |
+| 6 | Anti-veille | en cours | Remplace Amphetamine pour laisser tourner les sessions Claude Code. Capot ouvert d'abord, sans droits admin, capot fermé ensuite, par le helper. |
 
 ---
 
@@ -399,3 +400,28 @@ Cadrage détaillé du lot 1, mesures comprises : [docs/regionshare-lot1-brief.md
 Cadrage du lot 2 : [docs/regionshare-lot2-brief.md](regionshare-lot2-brief.md).
 Cadrage du lot 3 : [docs/regionshare-lot3-brief.md](regionshare-lot3-brief.md).
 Cadrage du lot 4 : [docs/regionshare-lot4-brief.md](regionshare-lot4-brief.md).
+
+## 6. Anti-veille (façon Amphetamine, simplifiée)
+
+**Besoin** : laisser tourner les sessions Claude Code sans que le Mac s'endorme ou se
+verrouille, y compris quand le chargeur est débranché.
+
+Mesuré le 26 décembre 2026 sur macOS 27.2.1 : Amphetamine active en continu depuis 19:05,
+le Mac s'est endormi capot fermé plusieurs fois entre 20:48 et 00:03 (`pmset -g log`,
+« Clamshell Sleep »). Les demandes d'éveil ordinaires ne retiennent que la veille par
+inactivité.
+
+Décisions du 27 décembre 2026 (Maxime, demandes Enba n° 2197 et 2198) :
+- le capot fermé est couvert, avec un interrupteur séparé, éteint par défaut, parce qu'un
+  Mac qui tourne fermé dans un sac chauffe ;
+- sur batterie, l'anti-veille continue jusqu'à 20 %, puis rend au Mac sa veille normale et
+  reprend au retour du secteur.
+
+Découpage :
+1. **Capot ouvert** (écrit le 27 décembre 2026) : interrupteur dans le popover, page de
+   réglages, seuil de batterie, icône pleine dans la barre des menus.
+2. **Capot fermé** : réglage système `SleepDisabled` (`pmset disablesleep`), qui demande
+   root, donc posé par le helper. Il ne se lève pas seul comme les demandes du lot 1 : le
+   helper devra le remettre à 0 si l'app quitte, plante ou se met à jour. À mesurer avant
+   d'écrire, avec `scripts/measure-lid.sh` : tient-il capot fermé, au débranchement et au
+   rebranchement, et la session se verrouille-t-elle ?

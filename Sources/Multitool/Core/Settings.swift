@@ -48,6 +48,14 @@ final class Settings: ObservableObject {
         didSet { defaults.set(monitorEnabled, forKey: "monitor.enabled") }
     }
 
+    // MARK: Keep awake
+
+    /// The Mac doesn't sleep by itself and its screen stays on. Kept across launches: an
+    /// update of Multitool must not let the Mac sleep in the middle of a task.
+    @Published var keepAwakeEnabled: Bool = false {
+        didSet { defaults.set(keepAwakeEnabled, forKey: "keepAwake.enabled") }
+    }
+
     // MARK: Menu Bar
 
     /// Shows the chevron that hides the icons on its left. Off by default.
@@ -211,6 +219,7 @@ final class Settings: ObservableObject {
            let b = MouseButton(rawValue: v) { resizeButton = b }
 
         if let v = defaults.object(forKey: "monitor.enabled") as? Bool { monitorEnabled = v }
+        if let v = defaults.object(forKey: "keepAwake.enabled") as? Bool { keepAwakeEnabled = v }
         if let v = defaults.object(forKey: "menuBar.enabled") as? Bool { menuBarEnabled = v }
         if let v = defaults.dictionary(forKey: "menuBar.placements") as? [String: String] { menuBarPlacements = v }
         if let v = defaults.stringArray(forKey: "menuBar.switchedOff") { menuBarSwitchedOff = v }

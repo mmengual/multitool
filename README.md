@@ -16,6 +16,7 @@ frappes d'un clavier défectueux. Elle a grossi, d'où le changement de nom.
 | Inversion ⌘ / ⌥ | en place | Inverse Commande et Option clavier par clavier, en pilotant le réglage Touches de modification de macOS. |
 | Partage | en place | Diffuse dans la fenêtre « Multitool — Scène », que Meet, Teams ou Zoom partagent comme une fenêtre, soit la fenêtre active parmi des apps choisies, soit une zone de l'écran. La zone peut être limitée aux fenêtres des apps cochées, les apps changent sans arrêter le partage, et la scène se réduit derrière les fenêtres avec une petite fenêtre témoin. |
 | Processus et ressources | en cours | Moniteur : état du poste, consommateurs par app (processeur, mémoire, disque, réseau, énergie), anomalies expliquées, exécutables d'origine douteuse. Onglet Démarrage : tout ce qui se lance seul (agents, daemons, éléments d'ouverture de session), avec son éditeur, son binaire, son état et sa consommation. Les agents se coupent sans mot de passe, les daemons derrière un cadenas (1 mot de passe, refermé après 5 minutes). |
+| Anti-veille | en cours | Un interrupteur garde le Mac éveillé et l'écran allumé, sans verrouillage par inactivité, pour laisser tourner une tâche longue. Sur batterie, le Mac retrouve sa veille normale à 20 %, et l'anti-veille reprend au retour du secteur. Capot fermé, le Mac dort encore (lot 2). |
 | Barre des menus | en cours | Module désactivé par défaut. Chaque app à icône a 2 interrupteurs : « Barre cachée » retire son icône de la barre, sans vide, et la range dans une bande ouverte par un chevron ; « Masquée » la retire aussi de la bande. Un clic dans la bande fait revenir l'icône le temps de s'en servir. Passe par les interrupteurs par app de macOS 27. |
 | Captures d'écran | en cours | Captures plein écran et de zone, galerie par date, annotations (rectangle, ellipse, flèche, texte), enregistrement animé d'une zone, lu en boucle dans la galerie, monté (rognures, passages retirés, vitesse) sans toucher à l'original et exporté en MP4 ou en GIF. Module désactivé par défaut. |
 
@@ -129,7 +130,7 @@ Options de développement, à passer au binaire
 (`Multitool.app/Contents/MacOS/Multitool`) :
 
 - `--settings <page>` ouvre les réglages sur une page (`general`, `permissions`,
-  `updates`, `about`, `chatter`, `keyRemap`, `windowMover`, `regionShare`, `clipboard`, `screenshot`) ;
+  `updates`, `about`, `chatter`, `keyRemap`, `windowMover`, `regionShare`, `clipboard`, `screenshot`, `keepAwake`) ;
 - `--clipboard` ouvre l'historique du presse-papiers ;
 - `--captures` ouvre la fenêtre des captures, même module désactivé ;
 - `--capture-full` prend une capture plein écran au lancement, puis ouvre la fenêtre dessus ;
@@ -137,6 +138,8 @@ Options de développement, à passer au binaire
   de chaque type et ouvre la fenêtre dessus. Elle ne touche à aucune autre capture et se
   supprime à la main après l'essai ;
 - `--popover` ouvre le popover de la barre des menus ;
+- `--keep-awake-demo` fait passer l'anti-veille par des alimentations simulées, sans écrire les
+  réglages, et vérifie à chaque étape les demandes que macOS enregistre. Résultat au journal ;
 - `--monitor` ouvre le moniteur ;
 - `--monitor-startup` ouvre le moniteur sur l'onglet Démarrage ;
 - `--stress-resize` redimensionne la fenêtre au premier plan 10 fois par seconde pendant 30 s ;
@@ -198,8 +201,9 @@ Options de développement, à passer au binaire
   sélecteur et le glisser, comme une autre app ou un popover qui se ferme : c'est la preuve
   rejouable du correctif du premier clic sur le sélecteur (sans lui, le sélecteur reste
   affiché et aucune image ne sort).
-  Le binaire partage la galerie et les réglages de l'app installée : le lancer avec
-  `CFFIXED_USER_HOME=<dossier temporaire>` pour les isoler ;
+  Le binaire partage la galerie et les réglages de l'app installée. Le lancer avec
+  `CFFIXED_USER_HOME=<dossier temporaire>` isole la galerie, pas les réglages : il lit et
+  écrit ceux de l'app installée (constaté le 27 décembre 2026) ;
 - `--update-in-background` cherche une mise à jour sans fenêtre et l'installe à la fermeture.
 
 Commandes traitées sans démarrer l'app (pas d'icône, pas de fenêtre) :
@@ -275,6 +279,7 @@ Sources/Multitool/
   WindowMover/     déplacement et redimensionnement des fenêtres
   RegionShare/     sélection de zone, capture ScreenCaptureKit, scène partagée
   Monitor/         échantillonnage, anomalies, service de lecture, nettop
+  KeepAwake/       anti-veille : demandes à macOS, suivi de l'alimentation
   Startup/         inventaire Démarrage (launchd, ouverture de session, BTM), actions, journal
 Sources/MultitoolShared/  protocole XPC et lecture des processus, communs à l'app et au service
 Sources/MultitoolHelper/  service privilégié (daemon launchd) : lecture, couper et rétablir un daemon tiers
@@ -318,6 +323,11 @@ Sources/MultitoolHelper/  service privilégié (daemon launchd) : lecture, coupe
   programme, et ne touche aucun fichier (`launchctl disable`, `bootout`, `enable`,
   `bootstrap`). Détail et vérifications : `docs/startup-lot2-brief.md`, section 3.2. Après une mise à jour, l'app lui demande de quitter pour que
   launchd relance le nouveau binaire.
+- Anti-veille : 2 demandes (*power assertions*) à macOS, le mécanisme de `caffeinate`, sans
+  droits administrateur ni réglage modifié. macOS les lève seul si Multitool quitte ou
+  plante. Elles se lisent avec `pmset -g assertions`. L'interrupteur est retenu d'un
+  lancement à l'autre, pour qu'une mise à jour ne laisse pas le Mac s'endormir. L'icône de la
+  barre des menus est pleine quand l'anti-veille est active.
 - Réseau par processus : `nettop -L 1` relancé à chaque mesure (son mode continu occupe
   plus d'un cœur), seulement fenêtre ouverte.
 - Gel de l'interface : `HangWatchdog` journalise toute pause du fil principal de plus

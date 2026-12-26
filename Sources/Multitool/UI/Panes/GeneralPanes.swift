@@ -30,6 +30,8 @@ struct GeneralPane: View {
             }
 
             OrbeSection(title: "Modules") {
+                moduleRow(.keepAwake) { OrbeSwitch(isOn: $settings.keepAwakeEnabled) }
+                OrbeFilet()
                 moduleRow(.clipboard) { OrbeSwitch(isOn: $settings.clipboardEnabled) }
                 OrbeFilet()
                 moduleRow(.chatter) { OrbeSwitch(isOn: $settings.enabled) }

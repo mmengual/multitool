@@ -11,6 +11,7 @@ struct PopoverView: View {
     @ObservedObject private var captures = CaptureStore.shared
     @ObservedObject private var keyboards = KeyboardSwap.shared
     @ObservedObject private var monitor = ResourceMonitor.shared
+    @ObservedObject private var keepAwake = KeepAwake.shared
     let openSettings: (SettingsPane?) -> Void
 
     var body: some View {
@@ -18,6 +19,10 @@ struct PopoverView: View {
             header
             Rectangle().fill(Orbe.chromeFilet).frame(height: 1)
             VStack(alignment: .leading, spacing: 0) {
+                row(.keepAwake, status: KeepAwakeStatus.text(keepAwake.state)) {
+                    OrbeSwitch(isOn: $settings.keepAwakeEnabled)
+                }
+                OrbeFilet(inset: 0)
                 row(.clipboard, status: clipboardStatus) {
                     if settings.clipboardEnabled {
                         Button("Ouvrir") { ClipboardPanelController.shared.show() }

@@ -7,7 +7,7 @@ enum SettingsPane: String, Hashable, CaseIterable {
     case chatter, keyRemap
     case windowMover, regionShare
     case clipboard, screenshot
-    case monitor
+    case monitor, keepAwake
     case menuBar
 }
 
@@ -58,6 +58,8 @@ enum SettingsCatalog {
         SettingsCategoryGroup(title: "Système", categories: [
             SettingsCategory(pane: .monitor, title: "Processus et ressources", symbol: "gauge.with.dots.needle.33percent",
                              summary: "Ce qui tourne, ce qui consomme, et ce qui ralentit le Mac."),
+            SettingsCategory(pane: .keepAwake, title: "Anti-veille", symbol: "cup.and.saucer",
+                             summary: "Garder le Mac éveillé et l'écran allumé, pour laisser tourner une tâche longue."),
         ]),
         SettingsCategoryGroup(title: "Productivité", categories: [
             SettingsCategory(pane: .clipboard, title: "Presse-papiers", symbol: "doc.on.clipboard",
@@ -235,6 +237,7 @@ struct SettingsRootView: View {
         case .clipboard: ClipboardPane()
         case .screenshot: ScreenshotPane()
         case .monitor: MonitorPane()
+        case .keepAwake: KeepAwakePane()
         case .menuBar: MenuBarPane()
         }
     }
@@ -262,6 +265,7 @@ struct ModuleHeaderToggle: View {
         case .clipboard: return $settings.clipboardEnabled
         case .screenshot: return $settings.screenshotEnabled
         case .monitor: return $settings.monitorEnabled
+        case .keepAwake: return $settings.keepAwakeEnabled
         case .menuBar: return $settings.menuBarEnabled
         default: return nil
         }

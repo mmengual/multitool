@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         GameDetector.shared.start()
         ClipboardModule.shared.start()
         ScreenshotModule.shared.start()
+        KeepAwake.shared.start()
         HelperClient.shared.refresh()
         UpdateController.shared.start()
 
@@ -204,6 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 3
             Task { await MontageDemo.run(seconds: max(3, seconds), exportFolder: folder, snapshot: snapshotPath) }
         }
+        // `--keep-awake-demo`: the Anti-veille module over simulated power sources, each
+        // step checked and written to the log.
+        if args.contains("--keep-awake-demo") { KeepAwake.shared.runDemo() }
         if args.contains("--monitor") { MonitorWindowController.shared.show() }
         // `--monitor-startup`: same, on the Démarrage tab.
         if args.contains("--monitor-startup") {
@@ -275,6 +279,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        KeepAwake.shared.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshStatusButton() }
+            .store(in: &cancellables)
+
         // A recording takes over the button: a red stop icon and the time elapsed.
         CaptureRecorder.shared.$state
             .receive(on: DispatchQueue.main)
@@ -334,7 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The one place that decides what the button shows, from the recording,
-    /// the dropped keys and the anomalies.
+    /// the dropped keys, the anomalies and the keep awake module.
     ///
     /// Never sets `contentTintColor`: on macOS 27's menu bar, tinting an
     /// `NSStatusBarButton` turns both its template icon and its title pure black.
@@ -352,11 +361,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.toolTip = "Arrêter l'enregistrement"
         } else {
             let palette: [NSColor]? = anomalyTitle != nil ? [NSColor(Orbe.alerte)] : nil
-            button.image = Self.statusSymbol("wrench.and.screwdriver",
-                                             description: "Multitool",
+            // Filled while the Mac is kept awake.
+            let awake = KeepAwake.shared.state == .active
+            button.image = Self.statusSymbol(awake ? "wrench.and.screwdriver.fill" : "wrench.and.screwdriver",
+                                             description: awake ? "Multitool, anti-veille active" : "Multitool",
                                              palette: palette)
             button.title = droppedKeys > 0 ? " \(droppedKeys)" : ""
-            button.toolTip = anomalyTitle ?? "Multitool"
+            button.toolTip = anomalyTitle ?? (awake ? "Multitool, anti-veille active" : "Multitool")
         }
     }
 
